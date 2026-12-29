@@ -1,18 +1,168 @@
-import { useEffect, useRef } from 'react';
-import { Camera, Lightbulb, LightbulbOff } from 'lucide-react';
-import type { PrinterStatus } from '../types/printer.ts';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Camera, Lightbulb, LightbulbOff, RefreshCw, Video, VideoOff } from 'lucide-react';
+import type { CameraProbeReport, CameraTransport, PrinterStatus } from '../types/printer.ts';
+import { printerApi } from '../services/printerApi.ts';
 
 interface CameraFeedProps {
   status: PrinterStatus;
   onToggleLed: () => void;
+  onStatusUpdate?: (s: PrinterStatus) => void;
 }
 
-export function CameraFeed({ status, onToggleLed }: CameraFeedProps) {
+type SourcePreset = 'auto' | 'rtsp' | 'mjpeg' | 'webrtc';
+
+function resolveTransport(status: PrinterStatus): CameraTransport {
+  if (status.cameraTransport) return status.cameraTransport;
+  const u = (status.cameraUrl || '').toLowerCase();
+  if (!u) return 'none';
+  if (u.startsWith('rtsp://')) return 'rtsp';
+  if (u.includes('/call/webrtc_local')) return 'webrtc';
+  if (u.startsWith('http://') || u.startsWith('https://')) return 'mjpeg';
+  return 'none';
+}
+
+export function CameraFeed({ status, onToggleLed, onStatusUpdate }: CameraFeedProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+
+  const isRealPrinter = status.mode !== 'simulator';
+  const transport = resolveTransport(status);
+
+  const [cameraEnabled, setCameraEnabled] = useState(true);
+  const [streamNonce, setStreamNonce] = useState(0);
+  const [streamState, setStreamState] = useState<'idle' | 'connecting' | 'live' | 'error'>('idle');
+  const [streamError, setStreamError] = useState<string | null>(null);
+  const [probeReport, setProbeReport] = useState<CameraProbeReport | null>(null);
+  const [probing, setProbing] = useState(false);
+
+  const activePreset: SourcePreset = !status.cameraUrl
+    ? 'auto'
+    : transport === 'rtsp'
+      ? 'rtsp'
+      : transport === 'webrtc'
+        ? 'webrtc'
+        : 'mjpeg';
+
+  const runProbe = useCallback(async (applyRecommended = false) => {
+    if (!isRealPrinter) return null;
+    setProbing(true);
+    try {
+      const report = await printerApi.probeCamera();
+      setProbeReport(report);
+      if (applyRecommended && report.recommended) {
+        const nextStatus = await printerApi.setCameraConfig(report.recommended.url);
+        onStatusUpdate?.(nextStatus);
+        setStreamState('connecting');
+        setStreamError(null);
+        setStreamNonce((n) => n + 1);
+      }
+      return report;
+    } catch (err) {
+      setStreamError(err instanceof Error ? err.message : 'Camera probe failed');
+      return null;
+    } finally {
+      setProbing(false);
+    }
+  }, [isRealPrinter, onStatusUpdate]);
+
+  const switchSource = async (preset: SourcePreset) => {
+    setStreamError(null);
+    setCameraEnabled(true);
+    if (preset === 'auto') {
+      const report = await runProbe(true);
+      if (report && !report.recommended) {
+        setStreamState('error');
+        setStreamError(report.diagnosis);
+      }
+      return;
+    }
+    const url =
+      preset === 'rtsp'
+        ? `rtsp://${status.host}:554/ch0_0`
+        : preset === 'webrtc'
+          ? `http://${status.host}:8000/call/webrtc_local`
+          : `http://${status.host}:8080/?action=stream`;
+    try {
+      const nextStatus = await printerApi.setCameraConfig(url);
+      onStatusUpdate?.(nextStatus);
+      setStreamState('connecting');
+      setStreamNonce((n) => n + 1);
+    } catch (err) {
+      setStreamState('error');
+      setStreamError(err instanceof Error ? err.message : 'Failed to switch camera source');
+    }
+  };
+
+  const toggleCamera = () => {
+    if (cameraEnabled) {
+      pcRef.current?.close();
+      pcRef.current = null;
+      setCameraEnabled(false);
+      setStreamState('idle');
+      setStreamError(null);
+    } else {
+      setCameraEnabled(true);
+      setStreamState('connecting');
+      setStreamError(null);
+      setStreamNonce((n) => n + 1);
+    }
+  };
+
+  // WebRTC signaling session when active transport is 'webrtc'
+  useEffect(() => {
+    if (!isRealPrinter || !cameraEnabled || transport !== 'webrtc' || !status.cameraUrl) {
+      pcRef.current?.close();
+      pcRef.current = null;
+      return;
+    }
+    let cancelled = false;
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    pcRef.current = pc;
+
+    pc.addTransceiver('video', { direction: 'recvonly' });
+    pc.ontrack = (ev) => {
+      if (cancelled || !videoRef.current) return;
+      videoRef.current.srcObject = ev.streams[0] || new MediaStream([ev.track]);
+      setStreamState('live');
+      setStreamError(null);
+    };
+    pc.onconnectionstatechange = () => {
+      if (cancelled) return;
+      if (pc.connectionState === 'connected') {
+        setStreamState('live');
+      } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+        setStreamState('error');
+        setStreamError('WebRTC video connection failed.');
+      }
+    };
+
+    const start = async () => {
+      try {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        const res = await printerApi.webrtcOffer(offer.sdp || '', status.cameraUrl || undefined);
+        if (cancelled) return;
+        await pc.setRemoteDescription({ type: 'answer', sdp: res.answerSdp });
+      } catch (err) {
+        if (cancelled) return;
+        setStreamState('error');
+        setStreamError(err instanceof Error ? err.message : 'WebRTC signaling error');
+        void runProbe(false);
+      }
+    };
+    void start();
+
+    return () => {
+      cancelled = true;
+      pc.close();
+      if (pcRef.current === pc) pcRef.current = null;
+    };
+  }, [isRealPrinter, cameraEnabled, transport, status.cameraUrl, streamNonce, runProbe]);
 
   // Live procedural 1080p-style chamber camera visualizer when running Virtual Sermoon M500
   useEffect(() => {
-    if (status.cameraUrl) return;
+    if (isRealPrinter) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -156,7 +306,7 @@ export function CameraFeed({ status, onToggleLed }: CameraFeedProps) {
       12,
       h - 12
     );
-  }, [status]);
+  }, [isRealPrinter, status]);
 
   const handleSnapshot = () => {
     const canvas = canvasRef.current;
@@ -167,11 +317,42 @@ export function CameraFeed({ status, onToggleLed }: CameraFeedProps) {
     a.click();
   };
 
+  const badgeLabel = !isRealPrinter
+    ? 'SIM 1080p'
+    : !cameraEnabled
+      ? 'CAMERA OFF'
+      : streamState === 'live'
+        ? `LIVE ${transport.toUpperCase()}`
+        : streamState === 'error'
+          ? 'NO SIGNAL'
+          : `CONNECTING ${transport.toUpperCase()}...`;
+
   return (
     <section className="panel-card">
       <div className="panel-card-header">
         <span className="panel-card-title">1080p Chamber Camera</span>
         <div style={{ display: 'flex', gap: 4 }}>
+          {isRealPrinter && (
+            <>
+              <button
+                id="btn-cam-toggle"
+                className={`icon-btn ${cameraEnabled ? 'active' : ''}`}
+                onClick={toggleCamera}
+                title={cameraEnabled ? 'Turn Camera Off' : 'Turn Camera On'}
+              >
+                {cameraEnabled ? <Video size={14} /> : <VideoOff size={14} />}
+              </button>
+              <button
+                id="btn-cam-detect"
+                className="icon-btn"
+                onClick={() => void runProbe(true)}
+                disabled={probing}
+                title="Auto-Detect & Reconnect Camera"
+              >
+                <RefreshCw size={13} />
+              </button>
+            </>
+          )}
           <button
             id="btn-cam-led"
             className={`icon-btn ${status.chamberLedOn ? 'active' : ''}`}
@@ -181,7 +362,7 @@ export function CameraFeed({ status, onToggleLed }: CameraFeedProps) {
           >
             {status.chamberLedOn ? <Lightbulb size={14} /> : <LightbulbOff size={14} />}
           </button>
-          {!status.cameraUrl && (
+          {!isRealPrinter && (
             <button className="icon-btn" onClick={handleSnapshot} title="Download Snapshot PNG">
               <Camera size={14} />
             </button>
@@ -189,14 +370,77 @@ export function CameraFeed({ status, onToggleLed }: CameraFeedProps) {
         </div>
       </div>
 
+      {isRealPrinter && (
+        <div className="camera-controls-bar">
+          {([
+            ['auto', 'Auto'],
+            ['rtsp', 'RTSP (ch0_0)'],
+            ['mjpeg', 'MJPEG (:8080)'],
+            ['webrtc', 'WebRTC (:8000)'],
+          ] as [SourcePreset, string][]).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              className={`cam-source-btn ${activePreset === key ? 'active' : ''}`}
+              disabled={probing}
+              onClick={() => void switchSource(key)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+
       <div className="camera-box">
-        {status.cameraUrl ? (
-          <img src="/api/camera/stream" alt="Live Sermoon M500 Chamber Camera" />
-        ) : (
+        {!isRealPrinter ? (
           <canvas ref={canvasRef} width={520} height={325} />
+        ) : !cameraEnabled ? (
+          <div className="camera-status-overlay">
+            <VideoOff size={22} />
+            <span>Camera is turned off</span>
+            <button type="button" className="btn btn-primary btn-sm" onClick={toggleCamera}>
+              Turn Camera On
+            </button>
+          </div>
+        ) : transport === 'webrtc' ? (
+          <video ref={videoRef} autoPlay muted playsInline />
+        ) : status.cameraUrl ? (
+          <img
+            key={`${status.cameraUrl}-${streamNonce}`}
+            src={`/api/camera/stream?t=${streamNonce}`}
+            alt="Live Sermoon M500 Chamber Camera"
+            onLoad={() => {
+              setStreamState('live');
+              setStreamError(null);
+            }}
+            onError={() => {
+              setStreamState('error');
+              setStreamError(`Could not open ${transport.toUpperCase()} stream (${status.cameraUrl}).`);
+              void runProbe(false);
+            }}
+          />
+        ) : null}
+
+        {isRealPrinter && cameraEnabled && streamState === 'error' && (
+          <div className="camera-status-overlay error">
+            <strong>Camera offline</strong>
+            <span>{probeReport?.diagnosis || streamError || 'Stream unavailable.'}</span>
+            {status.cameraUrl && (
+              <code className="camera-url-hint">{status.cameraUrl}</code>
+            )}
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={probing}
+              onClick={() => void runProbe(true)}
+            >
+              <RefreshCw size={12} /> {probing ? 'Probing...' : 'Retry / Auto-Detect'}
+            </button>
+          </div>
         )}
+
         <div className="camera-overlay">
-          <span className="cam-tag">{status.cameraUrl ? 'LIVE MJPEG' : 'SIM 1080p'}</span>
+          <span className="cam-tag">{badgeLabel}</span>
           <span className="cam-tag">
             C {status.temps.chamber.current.toFixed(0)}°C · LED {status.chamberLedOn ? 'ON' : 'OFF'}
           </span>

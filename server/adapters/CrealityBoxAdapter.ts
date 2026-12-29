@@ -1,6 +1,7 @@
 import type { PrinterAdapter } from './PrinterAdapter.ts';
 import type { ConsoleEntry, PrinterFile, PrinterStatus } from '../types.ts';
 import { deleteFtpFile, listFtpFiles, uploadFtpFile } from '../utils/simpleFtp.ts';
+import { inferCameraTransport, probeCameraSources } from '../utils/cameraProbe.ts';
 
 const BOX_SIGNATURE_KEYS = [
   'nozzleTemp',
@@ -112,6 +113,7 @@ export class CrealityBoxAdapter implements PrinterAdapter {
   private lastHistory = 0;
   private fileDirs = new Map<string, string>();
   private disconnected = false;
+  private customCameraUrl: boolean;
 
   constructor(
     host: string,
@@ -124,12 +126,16 @@ export class CrealityBoxAdapter implements PrinterAdapter {
     this.port = port;
     this.ftpPort = ftpPort;
     this.onUpdate = onUpdate;
+    this.customCameraUrl = Boolean(cameraUrl && cameraUrl.trim());
+    const initialCam = this.customCameraUrl ? cameraUrl!.trim() : `http://${host}:8080/?action=stream`;
     this.status = {
       mode: 'creality_box',
       connected: false,
       host,
       port,
-      cameraUrl: cameraUrl || `http://${host}:8080/?action=stream`,
+      cameraUrl: initialCam,
+      cameraTransport: inferCameraTransport(initialCam),
+      printerVideoFlag: null,
       state: 'DISCONNECTED',
       statusMessage: `Connecting to Creality Box http://${host}:${port}...`,
       model: 'Creality Sermoon M500 (Creality Box LAN)',
@@ -277,6 +283,22 @@ export class CrealityBoxAdapter implements PrinterAdapter {
     // Best-effort parameter refresh so Marlin pushes live temps/coords into Box cache
     await this.sendIotSet({ ReqPrinterPara: '1' }, true).catch(() => {});
 
+    // Best-effort camera discovery when caller did not specify an explicit camera URL
+    if (!this.customCameraUrl) {
+      try {
+        const camProbe = await probeCameraSources(this.host, null, this.status.printerVideoFlag ?? null);
+        if (camProbe.recommended) {
+          this.status.cameraUrl = camProbe.recommended.url;
+          this.status.cameraTransport = camProbe.recommended.transport;
+        } else if (this.status.printerVideoFlag === 1) {
+          this.status.cameraUrl = `rtsp://${this.host}:554/ch0_0`;
+          this.status.cameraTransport = 'rtsp';
+        }
+      } catch {
+        // Non-fatal: printer telemetry remains usable even if camera probe fails
+      }
+    }
+
     this.status.connected = true;
     this.status.statusMessage = `Connected to Creality Box ${this.host}:${this.port}`;
     this.log('info', `Connected to Creality Box http://${this.host}:${this.port}/protocal.csp`);
@@ -285,6 +307,14 @@ export class CrealityBoxAdapter implements PrinterAdapter {
     this.pollTimer = setInterval(() => {
       void this.pollOnce();
     }, 1500);
+  }
+
+  setCameraUrl(url: string | null): void {
+    const clean = url && url.trim() ? url.trim() : null;
+    this.status.cameraUrl = clean;
+    this.status.cameraTransport = inferCameraTransport(clean);
+    this.customCameraUrl = Boolean(clean);
+    this.onUpdate?.(this.getStatus());
   }
 
   private async pollOnce(): Promise<void> {
@@ -332,6 +362,11 @@ export class CrealityBoxAdapter implements PrinterAdapter {
     const mac = extractBoxMac(data);
     if (mac) {
       this.status.macAddress = mac;
+    }
+
+    const videoFlag = toFiniteNumber(data.video);
+    if (videoFlag !== undefined) {
+      this.status.printerVideoFlag = videoFlag;
     }
 
     const nozzle = toFiniteNumber(data.nozzleTemp);

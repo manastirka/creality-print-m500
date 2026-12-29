@@ -1,5 +1,6 @@
 import type {
   BedMeshData,
+  CameraProbeReport,
   ConsoleEntry,
   DiscoveredPrinter,
   HostProbeReport,
@@ -119,11 +120,18 @@ function createSampleGcode(
     `M140 S${bed}`,
     chamber > 0 ? `M141 S${chamber}` : '; chamber off',
     `M109 S${nz}`,
-    ';LAYER:0',
-    `G1 X${c - h} Y${c - h} E0.5 F2400`,
-    `G1 X${c + h} Y${c - h} E1.5`,
-    `G1 X${c + h} Y${c + h} E2.5`,
-    `G1 X${c - h} Y${c + h} E3.5`,
+    ...Array.from({ length: 5 }, (_, idx) => {
+      const z = ((idx + 1) * 0.3).toFixed(2);
+      const baseE = idx * 4;
+      return [
+        `;LAYER:${idx}`,
+        `G1 Z${z} F600`,
+        `G1 X${c - h} Y${c - h} E${(baseE + 0.5).toFixed(1)} F2400`,
+        `G1 X${c + h} Y${c - h} E${(baseE + 1.5).toFixed(1)}`,
+        `G1 X${c + h} Y${c + h} E${(baseE + 2.5).toFixed(1)}`,
+        `G1 X${c - h} Y${c + h} E${(baseE + 3.5).toFixed(1)}`,
+      ].join('\n');
+    }),
     `;Sample ${name}`,
     'M104 S0',
     'M140 S0',
@@ -492,6 +500,27 @@ export class BrowserVirtualM500 {
       diagnosis:
         'LAN host probing requires running the local Node.js backend (npm run dev). Offline single-file mode cannot access your local network.',
     };
+  }
+
+  async probeCamera(): Promise<CameraProbeReport> {
+    return {
+      host: 'offline',
+      activeUrl: null,
+      activeTransport: 'none',
+      ffmpegAvailable: false,
+      printerVideoFlag: null,
+      sources: [],
+      recommended: null,
+      diagnosis: 'Offline simulator camera active.',
+    };
+  }
+
+  async setCameraConfig(_cameraUrl: string | null): Promise<PrinterStatus> {
+    return this.getStatus();
+  }
+
+  async webrtcOffer(): Promise<{ answerSdp: string; url: string }> {
+    throw new Error('WebRTC camera streaming requires running the local Node.js backend (npm run dev).');
   }
 
   async sendCommand(rawCmd: string): Promise<{ reply: string; status: PrinterStatus }> {

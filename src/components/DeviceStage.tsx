@@ -165,6 +165,7 @@ export function DeviceStage({ status, onStatusUpdate, onNotify }: DeviceStagePro
         <div className="device-col">
           <CameraFeed
             status={status}
+            onStatusUpdate={onStatusUpdate}
             onToggleLed={() => run(() => printerApi.setFans({ chamberLed: !status.chamberLedOn }))}
           />
 

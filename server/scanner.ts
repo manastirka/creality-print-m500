@@ -7,8 +7,9 @@ import type { DiscoveredPrinter, HostProbeReport, PortProbeResult } from './type
 import { extractBoxMac, isCrealityBoxPayload } from './adapters/CrealityBoxAdapter.ts';
 import { discoverMdnsPrinters } from './mdnsDiscovery.ts';
 import { probeFtpBanner } from './utils/simpleFtp.ts';
+import { probeRtsp } from './utils/cameraProbe.ts';
 
-export const DEFAULT_PROBE_PORTS = [81, 80, 443, 9999, 7125, 4408, 4409, 8080, 21, 5000, 18188, 8000];
+export const DEFAULT_PROBE_PORTS = [81, 80, 443, 9999, 7125, 4408, 4409, 8080, 554, 21, 5000, 18188, 8000];
 const SUBNET_PREFLIGHT_PORTS = [81, 9999, 7125, 4408, 80];
 
 const CREALITY_WS_TELEMETRY_KEYS = [
@@ -605,6 +606,18 @@ export async function probeHost(
       continue;
     }
 
+    if (port === 554) {
+      const rtsp = await probeRtsp(cleanHost, 554, '/ch0_0', 1000);
+      openPorts.push({
+        port,
+        status: 'open',
+        latencyMs: latency,
+        service: rtsp.available ? 'Creality RTSP Camera (ch0_0)' : 'RTSP / TCP',
+        detail: rtsp.detail || undefined,
+      });
+      continue;
+    }
+
     if (port === 5000) {
       const octo = await verifyOctoPrint(cleanHost, 5000);
       openPorts.push({
@@ -647,6 +660,17 @@ export async function probeHost(
       service: 'TCP service',
       detail: detail || undefined,
     });
+  }
+
+  // If Creality RTSP (ch0_0) was detected and port 8080 MJPEG was NOT detected, point creality_box candidate to RTSP
+  const hasMjpegPort = openPorts.some((p) => p.port === 8080 && p.service === 'MJPEG Camera');
+  const hasRtspPort = openPorts.some((p) => p.port === 554 && p.service === 'Creality RTSP Camera (ch0_0)');
+  if (hasRtspPort && !hasMjpegPort) {
+    for (const c of candidates) {
+      if (c.mode === 'creality_box') {
+        c.cameraUrl = `rtsp://${cleanHost}:554/ch0_0`;
+      }
+    }
   }
 
   // Also check /info-advertised wssPort if not already in default ports

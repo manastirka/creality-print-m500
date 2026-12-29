@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { PrinterAdapter } from './PrinterAdapter.ts';
+import { inferCameraTransport } from '../utils/cameraProbe.ts';
 import type {
   BedMeshData,
   ConsoleEntry,
@@ -110,11 +111,18 @@ function createSampleGcode(name: string, layers: number, nz: number, bed: number
     `M140 S${bed}`,
     chamber > 0 ? `M141 S${chamber}` : '; chamber off',
     `M109 S${nz}`,
-    ';LAYER:0',
-    `G1 X${c - h} Y${c - h} E0.5 F2400`,
-    `G1 X${c + h} Y${c - h} E1.5`,
-    `G1 X${c + h} Y${c + h} E2.5`,
-    `G1 X${c - h} Y${c + h} E3.5`,
+    ...Array.from({ length: 5 }, (_, idx) => {
+      const z = ((idx + 1) * 0.3).toFixed(2);
+      const baseE = idx * 4;
+      return [
+        `;LAYER:${idx}`,
+        `G1 Z${z} F600`,
+        `G1 X${c - h} Y${c - h} E${(baseE + 0.5).toFixed(1)} F2400`,
+        `G1 X${c + h} Y${c - h} E${(baseE + 1.5).toFixed(1)}`,
+        `G1 X${c + h} Y${c + h} E${(baseE + 2.5).toFixed(1)}`,
+        `G1 X${c - h} Y${c + h} E${(baseE + 3.5).toFixed(1)}`,
+      ].join('\n');
+    }),
     `;Sample ${name}`,
     'M104 S0',
     'M140 S0',
@@ -248,6 +256,13 @@ export class VirtualM500Adapter implements PrinterAdapter {
 
   getStatus(): PrinterStatus {
     return structuredClone(this.status);
+  }
+
+  setCameraUrl(url: string | null): void {
+    const clean = url && url.trim() ? url.trim() : null;
+    this.status.cameraUrl = clean;
+    this.status.cameraTransport = inferCameraTransport(clean);
+    this.onUpdate?.(this.getStatus());
   }
 
   private stepTemp(reading: { current: number; target: number }, heatRate: number, coolRate: number, dt: number): void {

@@ -3,6 +3,7 @@ import type { PrinterAdapter } from './PrinterAdapter.ts';
 import type { ConsoleEntry, PrinterFile, PrinterStatus } from '../types.ts';
 
 import { formatNetworkError } from './CrealityBoxAdapter.ts';
+import { inferCameraTransport } from '../utils/cameraProbe.ts';
 
 /**
  * Adapter for Klipper / Moonraker API servers (HTTP REST + WebSocket JSON-RPC 2.0 on port 7125).
@@ -30,6 +31,7 @@ export class MoonrakerAdapter implements PrinterAdapter {
       host,
       port,
       cameraUrl: cameraUrl || `http://${host}/webcam/?action=stream`,
+      cameraTransport: inferCameraTransport(cameraUrl || `http://${host}/webcam/?action=stream`),
       state: 'DISCONNECTED',
       statusMessage: `Connecting to Moonraker ${host}:${port}...`,
       model: 'Moonraker / Klipper Printer',
@@ -255,6 +257,13 @@ export class MoonrakerAdapter implements PrinterAdapter {
 
   getStatus(): PrinterStatus {
     return structuredClone(this.status);
+  }
+
+  setCameraUrl(url: string | null): void {
+    const clean = url && url.trim() ? url.trim() : null;
+    this.status.cameraUrl = clean;
+    this.status.cameraTransport = inferCameraTransport(clean);
+    this.onUpdate?.(this.getStatus());
   }
 
   async sendGcode(command: string): Promise<string> {

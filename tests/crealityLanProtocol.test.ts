@@ -8,6 +8,7 @@ import { WebSocketServer } from 'ws';
 import { CrealityBoxAdapter, extractBoxMac } from '../server/adapters/CrealityBoxAdapter.ts';
 import { createPrinterServer, type CreatedServer } from '../server/index.ts';
 import { probeHost } from '../server/scanner.ts';
+import { probeCameraSources, probeRtsp } from '../server/utils/cameraProbe.ts';
 import type { HostProbeReport } from '../server/types.ts';
 
 interface MockFtpHandle {
@@ -446,5 +447,118 @@ describe('Local Simulator offline checks', () => {
     expect(report.openPorts.length).toBe(0);
     expect(report.closedPorts).toEqual([closedPort]);
     expect(report.diagnosis).toMatch(/refused/i);
+  });
+});
+
+describe('Camera Probe, MJPEG Stream, RTSP (ch0_0), and WebRTC Signaling', () => {
+  it('detects RTSP /ch0_0 server via probeRtsp and probeCameraSources', async () => {
+    const rtspServer = net.createServer((sock) => {
+      sock.once('data', (buf) => {
+        const req = buf.toString('utf8');
+        if (req.startsWith('OPTIONS ') && req.includes('/ch0_0')) {
+          sock.write('RTSP/1.0 200 OK\r\nCSeq: 1\r\nPublic: OPTIONS, DESCRIBE, SETUP, PLAY\r\n\r\n');
+        } else {
+          sock.write('RTSP/1.0 404 Not Found\r\n\r\n');
+        }
+        sock.end();
+      });
+    });
+    await new Promise<void>((r) => rtspServer.listen(0, '127.0.0.1', r));
+    const rtspPort = (rtspServer.address() as net.AddressInfo).port;
+
+    try {
+      const single = await probeRtsp('127.0.0.1', rtspPort, '/ch0_0', 800);
+      expect(single.available).toBe(true);
+      expect(single.detail).toContain('200 OK');
+
+      const report = await probeCameraSources('127.0.0.1', null, 1, {
+        mjpegPort: 1,
+        rtspPort,
+        webrtcPort: 1,
+      });
+      expect(report.sources.some((s) => s.transport === 'rtsp' && s.available)).toBe(true);
+      expect(report.recommended?.transport).toBe('rtsp');
+      expect(report.recommended?.url).toBe(`rtsp://127.0.0.1:${rtspPort}/ch0_0`);
+    } finally {
+      await new Promise<void>((r) => rtspServer.close(() => r()));
+    }
+  });
+
+  it('proxies MJPEG frames, updates camera config, and exchanges Base64 WebRTC SDP', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm500-cam-api-'));
+    const srv: CreatedServer = createPrinterServer(tmpDir);
+    const apiPort = await srv.start(0);
+
+    const mjpegServer = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'multipart/x-mixed-replace; boundary=frame' });
+      res.write('--frame\r\nContent-Type: image/jpeg\r\n\r\nFAKEJPEG');
+      res.end('\r\n--frame--\r\n');
+    });
+    await new Promise<void>((r) => mjpegServer.listen(0, '127.0.0.1', r));
+    const mjpegPort = (mjpegServer.address() as net.AddressInfo).port;
+
+    let receivedBase64Offer = '';
+    const webrtcServer = http.createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/call/webrtc_local') {
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          receivedBase64Offer = Buffer.concat(chunks).toString('utf8');
+          const fakeAnswer = 'v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=CrealityMock\r\n';
+          res.writeHead(200, { 'Content-Type': 'text/plain' });
+          res.end(Buffer.from(fakeAnswer, 'utf8').toString('base64'));
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((r) => webrtcServer.listen(0, '127.0.0.1', r));
+    const webrtcPort = (webrtcServer.address() as net.AddressInfo).port;
+
+    try {
+      const mjpegUrl = `http://127.0.0.1:${mjpegPort}/?action=stream`;
+      const cfgRes = await fetch(`http://127.0.0.1:${apiPort}/api/camera/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cameraUrl: mjpegUrl }),
+      });
+      expect(cfgRes.ok).toBe(true);
+      const cfgSt = (await cfgRes.json()) as { cameraUrl: string | null; cameraTransport?: string };
+      expect(cfgSt.cameraUrl).toBe(mjpegUrl);
+      expect(cfgSt.cameraTransport).toBe('mjpeg');
+
+      const streamRes = await fetch(`http://127.0.0.1:${apiPort}/api/camera/stream`);
+      expect(streamRes.ok).toBe(true);
+      expect(streamRes.headers.get('content-type')).toContain('multipart/x-mixed-replace');
+      const streamText = await streamRes.text();
+      expect(streamText).toContain('FAKEJPEG');
+
+      const badCfg = await fetch(`http://127.0.0.1:${apiPort}/api/camera/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cameraUrl: 'file:///etc/passwd' }),
+      });
+      expect(badCfg.ok).toBe(false);
+
+      const offerSdp = 'v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\ns=Offer\r\n';
+      const webrtcRes = await fetch(`http://127.0.0.1:${apiPort}/api/camera/webrtc`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          offerSdp,
+          url: `http://127.0.0.1:${webrtcPort}/call/webrtc_local`,
+        }),
+      });
+      expect(webrtcRes.ok).toBe(true);
+      expect(Buffer.from(receivedBase64Offer, 'base64').toString('utf8')).toBe(offerSdp);
+      const webrtcJson = (await webrtcRes.json()) as { answerSdp: string };
+      expect(webrtcJson.answerSdp).toContain('s=CrealityMock');
+    } finally {
+      await srv.close();
+      await new Promise<void>((r) => mjpegServer.close(() => r()));
+      await new Promise<void>((r) => webrtcServer.close(() => r()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

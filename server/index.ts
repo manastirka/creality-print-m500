@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +12,8 @@ import { CrealityBoxAdapter, formatNetworkError } from './adapters/CrealityBoxAd
 import { CrealityWsAdapter } from './adapters/CrealityWsAdapter.ts';
 import { MoonrakerAdapter } from './adapters/MoonrakerAdapter.ts';
 import { probeHost, scanSubnet } from './scanner.ts';
-import type { PrinterConnectionConfig, PrinterStatus } from './types.ts';
+import { inferCameraTransport, isValidCameraUrl, probeCameraSources } from './utils/cameraProbe.ts';
+import type { CameraProbeReport, PrinterConnectionConfig, PrinterStatus } from './types.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const defaultUploadsDir = path.join(__dirname, 'uploads');
@@ -294,19 +296,220 @@ export function createPrinterServer(uploadsDir = defaultUploadsDir): CreatedServ
     res.json(adapter.getStatus());
   }));
 
-  app.get('/api/camera/stream', handle(async (_req, res) => {
-    const url = adapter.getStatus().cameraUrl;
-    if (!url) {
-      res.status(404).json({ error: 'No external MJPEG camera stream configured.' });
+  app.get('/api/camera/probe', handle(async (_req, res) => {
+    const st = adapter.getStatus();
+    if (st.mode === 'simulator') {
+      const report: CameraProbeReport = {
+        host: st.host,
+        activeUrl: null,
+        activeTransport: 'none',
+        ffmpegAvailable: false,
+        printerVideoFlag: null,
+        sources: [],
+        recommended: null,
+        diagnosis: 'Virtual simulator camera active.',
+      };
+      res.json(report);
       return;
     }
-    const upstream = await fetch(url);
+    const report = await probeCameraSources(st.host, st.cameraUrl, st.printerVideoFlag ?? null);
+    res.json(report);
+  }));
+
+  app.post('/api/camera/config', handle(async (req, res) => {
+    const { cameraUrl } = req.body as { cameraUrl?: string | null };
+    const normalized = cameraUrl === null || cameraUrl === undefined || !String(cameraUrl).trim()
+      ? null
+      : String(cameraUrl).trim();
+    if (!isValidCameraUrl(normalized)) {
+      throw new Error('Camera URL must start with http://, https://, or rtsp:// (or be null to disable).');
+    }
+    adapter.setCameraUrl?.(normalized);
+    const updated = adapter.getStatus();
+    broadcast(updated, true);
+    res.json(updated);
+  }));
+
+  app.post('/api/camera/webrtc', handle(async (req, res) => {
+    const { offerSdp, url } = req.body as { offerSdp?: string; url?: string };
+    if (!offerSdp || typeof offerSdp !== 'string' || !offerSdp.trim()) {
+      throw new Error('offerSdp is required.');
+    }
+    const st = adapter.getStatus();
+    const targetUrl = (url && url.trim()) || `http://${st.host}:8000/call/webrtc_local`;
+    if (!/^https?:\/\/[^\s]+$/i.test(targetUrl)) {
+      throw new Error('WebRTC signaling URL must start with http:// or https://.');
+    }
+
+    const encodedOffer = Buffer.from(offerSdp, 'utf8').toString('base64');
+    let upstream: Response;
+    try {
+      upstream = await fetch(targetUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'plain/text' },
+        body: encodedOffer,
+        signal: AbortSignal.timeout(8000),
+      });
+    } catch (err) {
+      throw formatNetworkError(err, `WebRTC signaling failed (${targetUrl})`);
+    }
+
+    const rawBody = (await upstream.text()).trim();
+    if (!upstream.ok || !rawBody) {
+      res.status(502).json({ error: `WebRTC signaling returned HTTP ${upstream.status}` });
+      return;
+    }
+
+    let answerSdp = rawBody;
+    if (!answerSdp.startsWith('v=0')) {
+      try {
+        const decoded = Buffer.from(rawBody, 'base64').toString('utf8').trim();
+        if (decoded.startsWith('v=0')) {
+          answerSdp = decoded;
+        }
+      } catch {
+        // leave as rawBody
+      }
+    }
+
+    res.json({ answerSdp, url: targetUrl });
+  }));
+
+  app.get('/api/camera/stream', handle(async (req, res) => {
+    const qUrl = typeof req.query.url === 'string' && req.query.url.trim() ? req.query.url.trim() : null;
+    if (qUrl && !isValidCameraUrl(qUrl)) {
+      res.status(400).json({ error: 'Camera stream URL must start with http://, https://, or rtsp://.' });
+      return;
+    }
+    const url = qUrl || adapter.getStatus().cameraUrl;
+    if (!url) {
+      res.status(404).json({ error: 'No external camera stream configured.' });
+      return;
+    }
+
+    if (inferCameraTransport(url) === 'rtsp') {
+      const args = [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-rtsp_transport',
+        'tcp',
+        '-i',
+        url,
+        '-f',
+        'mpjpeg',
+        '-q:v',
+        '5',
+        '-r',
+        '10',
+        '-an',
+        'pipe:1',
+      ];
+      let settled = false;
+      let started = false;
+      let stderrBuf = '';
+
+      const ff = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+
+      const killFfmpeg = () => {
+        if (!ff.killed) {
+          try {
+            ff.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+        }
+      };
+
+      const startTimer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        killFfmpeg();
+        if (!res.headersSent) {
+          res.status(502).json({
+            error: `RTSP camera timed out waiting for frames from ${url}.`,
+            code: 'RTSP_ERROR',
+            rtspUrl: url,
+          });
+        }
+      }, 6000);
+
+      const cleanup = () => {
+        clearTimeout(startTimer);
+        killFfmpeg();
+      };
+      req_on_close_cleanup(res, cleanup);
+      req.on('close', cleanup);
+
+      ff.stderr.on('data', (chunk: Buffer) => {
+        if (stderrBuf.length < 512) stderrBuf += chunk.toString('utf8');
+      });
+
+      ff.once('error', (err: NodeJS.ErrnoException) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(startTimer);
+        if (err.code === 'ENOENT') {
+          res.status(503).json({
+            error: 'RTSP camera requires ffmpeg in PATH (e.g. winget install Gyan.FFmpeg) or open the RTSP URL in VLC.',
+            code: 'FFMPEG_MISSING',
+            rtspUrl: url,
+          });
+        } else {
+          res.status(502).json({
+            error: `ffmpeg error: ${err.message}`,
+            code: 'RTSP_ERROR',
+            rtspUrl: url,
+          });
+        }
+      });
+
+      ff.once('exit', (code, signal) => {
+        clearTimeout(startTimer);
+        if (!settled) {
+          settled = true;
+          if (!res.headersSent) {
+            res.status(502).json({
+              error: stderrBuf.trim() || `ffmpeg exited before producing frames (code=${code ?? signal})`,
+              code: 'RTSP_ERROR',
+              rtspUrl: url,
+            });
+          }
+        } else if (started && !res.writableEnded) {
+          res.end();
+        }
+      });
+
+      ff.stdout.on('data', (chunk: Buffer) => {
+        if (!started) {
+          started = true;
+          settled = true;
+          clearTimeout(startTimer);
+          res.setHeader('Content-Type', 'multipart/x-mixed-replace; boundary=ffmpeg');
+          res.setHeader('Cache-Control', 'no-store');
+        }
+        if (!res.writableEnded) {
+          res.write(chunk);
+        }
+      });
+      return;
+    }
+
+    let upstream: Response;
+    try {
+      upstream = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    } catch (err) {
+      const formatted = formatNetworkError(err, `Camera stream failed (${url})`);
+      res.status(502).json({ error: formatted.message });
+      return;
+    }
     if (!upstream.ok || !upstream.body) {
       res.status(502).json({ error: `Camera stream returned HTTP ${upstream.status}` });
       return;
     }
     const contentType = upstream.headers.get('content-type') || 'multipart/x-mixed-replace';
     res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'no-store');
     const reader = upstream.body.getReader();
     req_on_close_cleanup(res, () => {
       void reader.cancel();
@@ -314,9 +517,10 @@ export function createPrinterServer(uploadsDir = defaultUploadsDir): CreatedServ
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
+      if (res.writableEnded) break;
       res.write(value);
     }
-    res.end();
+    if (!res.writableEnded) res.end();
   }));
 
   return {

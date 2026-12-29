@@ -4,6 +4,7 @@ import WebSocket from 'ws';
 import type { PrinterAdapter } from './PrinterAdapter.ts';
 import type { ConsoleEntry, PrinterFile, PrinterStatus } from '../types.ts';
 import { formatNetworkError } from './CrealityBoxAdapter.ts';
+import { inferCameraTransport } from '../utils/cameraProbe.ts';
 
 function fetchJsonLoose(
   url: string,
@@ -80,6 +81,7 @@ export class CrealityWsAdapter implements PrinterAdapter {
       host,
       port,
       cameraUrl: cameraUrl || `http://${host}:8080/?action=stream`,
+      cameraTransport: inferCameraTransport(cameraUrl || `http://${host}:8080/?action=stream`),
       state: 'DISCONNECTED',
       statusMessage: `Connecting to ${secure ? 'wss' : 'ws'}://${host}:${port}${this.wsPath}...`,
       model: 'Creality OS Printer (LAN WS)',
@@ -281,6 +283,13 @@ export class CrealityWsAdapter implements PrinterAdapter {
 
   getStatus(): PrinterStatus {
     return structuredClone(this.status);
+  }
+
+  setCameraUrl(url: string | null): void {
+    const clean = url && url.trim() ? url.trim() : null;
+    this.status.cameraUrl = clean;
+    this.status.cameraTransport = inferCameraTransport(clean);
+    this.onUpdate?.(this.getStatus());
   }
 
   async sendGcode(command: string): Promise<string> {

@@ -149,4 +149,107 @@ describe('Built-in Sermoon M500 Slicing Engine & G-code Parser', () => {
     expect(ids).toContain('brim-recommended');
     expect(ids).toContain('air-purifier');
   });
+
+  it('keeps Z-only moves <= F600, resets E per layer, emits M107/M220/M221, and ramps cooling fan progressively', () => {
+    const mesh = makeMeshInput('calibration_cube');
+    const s = createDefaultSettings();
+    s.layerHeight = 0.4;
+    s.initialLayerHeight = 0.35;
+    s.zHop = 0.4;
+    s.modelFanSpeed = 100;
+    s.chamberFanSpeed = 60;
+
+    const res = slicePlateSync([mesh], s, FILAMENT_PRESETS.PLA, 'MarlinSafe.gcode');
+    expect(res.gcode).toContain('M107');
+    expect(res.gcode).toContain('M220 S100');
+    expect(res.gcode).toContain('M221 S100');
+
+    // Track modal feedrate and ensure NO Z-only G0/G1 move exceeds F600
+    let activeFeed = 0;
+    const zMovesOver600: string[] = [];
+    for (const line of res.gcode.split('\n')) {
+      const code = line.split(';')[0].trim();
+      const fMatch = /\bF(\d+(?:\.\d+)?)/.exec(code);
+      if (fMatch) activeFeed = Number(fMatch[1]);
+      if (/^G[01]\s+Z[-\d.]+(\s+F[-\d.]+)?$/.test(code) && activeFeed > 600) {
+        zMovesOver600.push(`${code} (F${activeFeed})`);
+      }
+    }
+    expect(zMovesOver600).toEqual([]);
+
+    // Confirm G92 E0 resets exist on upper layers
+    const layer1Idx = res.gcode.indexOf(';LAYER:1\n');
+    const layer2Idx = res.gcode.indexOf(';LAYER:2\n');
+    const layer3Idx = res.gcode.indexOf(';LAYER:3\n');
+    expect(layer1Idx).toBeGreaterThan(-1);
+    expect(res.gcode.slice(layer1Idx, layer2Idx)).toContain('G92 E0');
+
+    const fan1Match = /M106 S(\d+)/.exec(res.gcode.slice(layer1Idx, layer2Idx));
+    const fan2Match = /M106 S(\d+)/.exec(res.gcode.slice(layer2Idx, layer3Idx));
+    const fan3Match = /M106 S(\d+)/.exec(res.gcode.slice(layer3Idx, layer3Idx + 300));
+    expect(Number(fan1Match?.[1])).toBeLessThan(Number(fan2Match?.[1]));
+    expect(Number(fan2Match?.[1])).toBeLessThan(Number(fan3Match?.[1]));
+    expect(Number(fan3Match?.[1])).toBe(255);
+  });
+
+  it('retains thin walls above base via offset fallback and warns on single-layer height', () => {
+    // Build a simple box mesh helper in printer space (flat bottom at z=0)
+    const boxTris = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number): number[] => [
+      // bottom
+      x0, y0, z0, x0, y1, z0, x1, y1, z0, x0, y0, z0, x1, y1, z0, x1, y0, z0,
+      // top
+      x0, y0, z1, x1, y1, z1, x0, y1, z1, x0, y0, z1, x1, y0, z1, x1, y1, z1,
+      // front (y0)
+      x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z0, x1, y0, z1, x0, y0, z1,
+      // back (y1)
+      x0, y1, z0, x1, y1, z1, x1, y1, z0, x0, y1, z0, x0, y1, z1, x1, y1, z1,
+      // left (x0)
+      x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y0, z0, x0, y1, z1, x0, y1, z0,
+      // right (x1)
+      x1, y0, z0, x1, y1, z1, x1, y0, z1, x1, y0, z0, x1, y1, z0, x1, y1, z1,
+    ];
+
+    // Single-layer flat plate (0.3mm high)
+    const flatTris = new Float32Array(boxTris(240, 270, 240, 270, 0, 0.3));
+    const flatRes = slicePlateSync(
+      [{
+        id: 'flat',
+        name: 'Flat',
+        triangles: flatTris,
+        bounds: { minX: 240, maxX: 270, minY: 240, maxY: 270, minZ: 0, maxZ: 0.3, sizeX: 30, sizeY: 30, sizeZ: 0.3, inBounds: true },
+      }],
+      createDefaultSettings(),
+      FILAMENT_PRESETS.PLA,
+      'Flat.gcode'
+    );
+    expect(flatRes.stats.layerCount).toBe(1);
+    expect(flatRes.stats.warnings.some((w) => w.id === 'single-layer')).toBe(true);
+
+    // Wide base (0..0.6mm) + thin 0.5mm rib (0.6..2.4mm) narrower than 0.63mm lineWidth
+    const thinTris = new Float32Array([
+      ...boxTris(240, 270, 240, 270, 0, 0.6),
+      ...boxTris(254.75, 255.25, 245, 265, 0.6, 2.4),
+    ]);
+    const s = createDefaultSettings();
+    s.layerHeight = 0.3;
+    s.initialLayerHeight = 0.35;
+    s.lineWidth = 0.63;
+    const thinRes = slicePlateSync(
+      [{
+        id: 'thin',
+        name: 'ThinWall',
+        triangles: thinTris,
+        bounds: { minX: 240, maxX: 270, minY: 240, maxY: 270, minZ: 0, maxZ: 2.4, sizeX: 30, sizeY: 30, sizeZ: 2.4, inBounds: true },
+      }],
+      s,
+      FILAMENT_PRESETS.PLA,
+      'ThinWall.gcode'
+    );
+    expect(thinRes.stats.layerCount).toBeGreaterThanOrEqual(6);
+    expect(thinRes.stats.warnings.some((w) => w.id === 'empty-upper-layers')).toBe(false);
+    const upperWalls = thinRes.layers.slice(2).every((l) =>
+      l.segments.some((b) => b.feature === 'outer_wall' && b.speeds.length > 0)
+    );
+    expect(upperWalls).toBe(true);
+  });
 });

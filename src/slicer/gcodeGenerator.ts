@@ -290,11 +290,17 @@ export function slicePlateSync(
   const headerPlaceholderIndex = gcodeLines.length;
   gcodeLines.push(';HEADER_PLACEHOLDER');
 
+  // Safe Z feedrate for Sermoon M500 (10 mm/s = 600 mm/min, matching Creality Sermoon/CR-M4 limits)
+  const SAFE_Z_FEED_MM_MIN = 600;
+
   // --- Creality Sermoon M500 Start G-code ---
   gcodeLines.push('; --- Sermoon M500 Industrial Start Sequence ---');
   gcodeLines.push('G90 ; absolute positioning');
   gcodeLines.push('M82 ; absolute extrusion');
   gcodeLines.push('G21 ; millimeters');
+  gcodeLines.push('M107 ; ensure part cooling fan off for layer 1');
+  gcodeLines.push('M220 S100 ; reset speed override');
+  gcodeLines.push('M221 S100 ; reset flow override');
   if (chamberTemp > 0) {
     gcodeLines.push(`M141 S${chamberTemp} ; start active chamber heater`);
   }
@@ -319,13 +325,15 @@ export function slicePlateSync(
   gcodeLines.push(`M109 S${nozzleTempFirst} ; wait for Sprite high-flow nozzle`);
   gcodeLines.push('G92 E0');
   // Front-left purge line optimized for 510x510 bed
-  gcodeLines.push('G0 Z2.0 F3000');
+  gcodeLines.push(`G0 Z2.0 F${SAFE_Z_FEED_MM_MIN}`);
   gcodeLines.push('G0 X12 Y25 Z0.35 F6000');
   gcodeLines.push('G1 X12 Y225 E18 F1800 ; primary purge line');
   gcodeLines.push('G1 X13.4 Y225 F6000');
   gcodeLines.push('G1 X13.4 Y25 E36 F1800 ; return purge line');
   gcodeLines.push('G92 E0');
   curX = 13.4; curY = 25; curZ = 0.35; curE = 0; lastFeed = 1800;
+
+  let emptyUpperLayers = 0;
 
   for (let L = 0; L < layerCount; L++) {
     const { z, h } = layerHeights[L];
@@ -335,11 +343,28 @@ export function slicePlateSync(
 
     gcodeLines.push(`;LAYER:${L}`);
     gcodeLines.push(`;Z:${f(z, 3)}`);
+    if (L > 0 && !isRetracted) {
+      gcodeLines.push('G92 E0 ; reset extruder axis per layer');
+      curE = 0;
+    }
     if (L === 1) {
       if (nozzleTemp !== nozzleTempFirst) gcodeLines.push(`M104 S${nozzleTemp} ; layer 2 nozzle temp`);
       if (bedTemp !== bedTempFirst) gcodeLines.push(`M140 S${bedTemp} ; layer 2 bed temp`);
-      gcodeLines.push(`M106 S${Math.round((settings.modelFanSpeed / 100) * 255)} ; model cooling fan`);
-      gcodeLines.push(`M106 P2 S${Math.round((settings.chamberFanSpeed / 100) * 255)} ; chamber circulation fan`);
+      const pct = layerCount <= 2 ? 1.0 : 0.35;
+      const fanVal = Math.round(((settings.modelFanSpeed * pct) / 100) * 255);
+      gcodeLines.push(`M106 S${fanVal} ; model cooling fan ramp (${Math.round(pct * 100)}%)`);
+      if (layerCount <= 3 && settings.chamberFanSpeed > 0) {
+        gcodeLines.push(`M106 P2 S${Math.round((settings.chamberFanSpeed / 100) * 255)} ; chamber circulation fan`);
+      }
+    } else if (L === 2) {
+      const fanVal = Math.round(((settings.modelFanSpeed * 0.7) / 100) * 255);
+      gcodeLines.push(`M106 S${fanVal} ; model cooling fan ramp (70%)`);
+    } else if (L === 3) {
+      const fanVal = Math.round((settings.modelFanSpeed / 100) * 255);
+      gcodeLines.push(`M106 S${fanVal} ; model cooling fan full target`);
+      if (settings.chamberFanSpeed > 0) {
+        gcodeLines.push(`M106 P2 S${Math.round((settings.chamberFanSpeed / 100) * 255)} ; chamber circulation fan`);
+      }
     }
 
     const batchMap = new Map<ToolpathFeature, { pos: number[]; spd: number[]; flow: number[]; dur: number[] }>();
@@ -389,7 +414,7 @@ export function slicePlateSync(
 
       if (extrude) {
         if (isRetracted) {
-          if (settings.zHop > 0) gcodeLines.push(`G0 Z${f(z, 3)}${emitFeed(spdTravel * 60)}`);
+          if (settings.zHop > 0) gcodeLines.push(`G0 Z${f(z, 3)}${emitFeed(SAFE_Z_FEED_MM_MIN)}`);
           curE += settings.retractLength;
           gcodeLines.push(`G1 E${f(curE, 4)}${emitFeed(settings.retractSpeed * 60)}`);
           isRetracted = false;
@@ -408,7 +433,7 @@ export function slicePlateSync(
         if (dist > 3.0 && !isRetracted && settings.retractLength > 0) {
           curE -= settings.retractLength;
           gcodeLines.push(`G1 E${f(curE, 4)}${emitFeed(settings.retractSpeed * 60)}`);
-          if (settings.zHop > 0) gcodeLines.push(`G0 Z${f(z + settings.zHop, 3)}${emitFeed(spdTravel * 60)}`);
+          if (settings.zHop > 0) gcodeLines.push(`G0 Z${f(z + settings.zHop, 3)}${emitFeed(SAFE_Z_FEED_MM_MIN)}`);
           isRetracted = true;
         }
         gcodeLines.push(`G0 X${f(tx)} Y${f(ty)}${emitFeed(clampedSpd * 60)}`);
@@ -439,9 +464,9 @@ export function slicePlateSync(
       }
     };
 
-    // Move Z cleanly
+    // Move Z cleanly at safe Sermoon M500 Z speed
     if (Math.abs(z - curZ) > 1e-4) {
-      gcodeLines.push(`G0 Z${f(z, 3)} F1200`);
+      gcodeLines.push(`G1 Z${f(z, 3)}${emitFeed(SAFE_Z_FEED_MM_MIN)}`);
       curZ = z;
     }
 
@@ -482,7 +507,14 @@ export function slicePlateSync(
 
     for (const c of contours) {
       // Outer wall shifted half-lineWidth inward (for CCW outer) or outward (for CW hole)
-      const outerPoly = offsetPolygon(c.points, -lineWidth * 0.5);
+      let outerPoly = offsetPolygon(c.points, -lineWidth * 0.5);
+      if (!outerPoly) {
+        // Fallback for thin walls slightly narrower than lineWidth so upper layers are not silently dropped
+        outerPoly = offsetPolygon(c.points, -lineWidth * 0.2);
+      }
+      if (!outerPoly && !c.isHole && Math.abs(c.area) >= 0.25) {
+        outerPoly = c.points;
+      }
       if (!outerPoly) continue;
       outerSegs.push(...loopToSegments(outerPoly));
 
@@ -529,7 +561,9 @@ export function slicePlateSync(
     }
 
     const batches: PreviewSegmentBatch[] = [];
+    let hasExtrusionOnLayer = false;
     for (const [feature, b] of batchMap.entries()) {
+      if (feature !== 'travel' && b.pos.length > 0) hasExtrusionOnLayer = true;
       batches.push({
         feature,
         positions: new Float32Array(b.pos),
@@ -537,6 +571,9 @@ export function slicePlateSync(
         flows: new Float32Array(b.flow),
         durations: new Float32Array(b.dur),
       });
+    }
+    if (L > 0 && !hasExtrusionOnLayer) {
+      emptyUpperLayers += 1;
     }
     previewLayers.push({ index: L, z, layerHeight: h, segments: batches });
 
@@ -549,7 +586,7 @@ export function slicePlateSync(
   gcodeLines.push('; --- Sermoon M500 Safe Cooldown & Park ---');
   gcodeLines.push('G91 ; relative positioning');
   gcodeLines.push(`G1 E-${f(settings.retractLength + 1.5, 2)} F2400 ; final retract`);
-  gcodeLines.push('G0 Z5 F1200 ; clear model');
+  gcodeLines.push(`G0 Z5 F${SAFE_Z_FEED_MM_MIN} ; clear model`);
   gcodeLines.push('G90 ; absolute positioning');
   gcodeLines.push('G0 X0 Y500 F6000 ; present build plate at front');
   gcodeLines.push('M104 S0 ; turn off hotend');
@@ -605,6 +642,22 @@ export function slicePlateSync(
 
   const gcode = gcodeLines.join('\n');
   const warnings = buildPreflightWarnings(meshes, settings, filament, peakFlow);
+  if (layerCount === 1) {
+    warnings.unshift({
+      id: 'single-layer',
+      severity: 'critical',
+      title: 'Only 1 layer generated',
+      message: `Model height is only ${maxZ.toFixed(2)} mm, so only one layer will print. If your STL/OBJ was exported in meters or inches instead of millimeters, scale it up in Prepare.`,
+    });
+  }
+  if (emptyUpperLayers > 0) {
+    warnings.push({
+      id: 'empty-upper-layers',
+      severity: 'warning',
+      title: `${emptyUpperLayers} upper layer(s) have no extrusion`,
+      message: 'Some upper layers produced zero printable contours. Check for non-manifold mesh faces or walls thinner than the nozzle diameter.',
+    });
+  }
 
   onProgress?.(100, 'Slicing complete');
 

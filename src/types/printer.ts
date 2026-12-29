@@ -1,5 +1,26 @@
 export type ConnectionMode = 'simulator' | 'creality_box' | 'creality_ws' | 'moonraker';
 
+export type CameraTransport = 'mjpeg' | 'rtsp' | 'webrtc' | 'none';
+
+export interface CameraSourceOption {
+  transport: 'mjpeg' | 'rtsp' | 'webrtc';
+  url: string;
+  label: string;
+  available: boolean;
+  detail?: string;
+}
+
+export interface CameraProbeReport {
+  host: string;
+  activeUrl: string | null;
+  activeTransport: CameraTransport;
+  ffmpegAvailable: boolean;
+  printerVideoFlag: number | null;
+  sources: CameraSourceOption[];
+  recommended: CameraSourceOption | null;
+  diagnosis: string;
+}
+
 export type PrinterState =
   | 'DISCONNECTED'
   | 'IDLE'
@@ -69,6 +90,8 @@ export interface PrinterStatus {
   host: string;
   port: number;
   cameraUrl: string | null;
+  cameraTransport?: CameraTransport;
+  printerVideoFlag?: number | null;
   state: PrinterState;
   statusMessage: string;
   model: string;

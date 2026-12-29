@@ -30,4 +30,5 @@ export interface PrinterAdapter {
   resumePrint(): Promise<void>;
   cancelPrint(): Promise<void>;
   setRunoutSimulated?(runout: boolean): Promise<void>;
+  setCameraUrl?(url: string | null): void;
 }

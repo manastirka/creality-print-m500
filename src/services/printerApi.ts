@@ -1,4 +1,5 @@
 import type {
+  CameraProbeReport,
   DiscoveredPrinter,
   HostProbeReport,
   PrinterConnectionConfig,
@@ -166,4 +167,22 @@ export const printerApi = {
     isStandaloneMode()
       ? localSimulator.setRunoutSim(runout)
       : jsonReq<PrinterStatus>('/api/simulator/runout', { method: 'POST', body: JSON.stringify({ runout }) }),
+  probeCamera: () =>
+    isStandaloneMode()
+      ? localSimulator.probeCamera()
+      : jsonReq<CameraProbeReport>('/api/camera/probe'),
+  setCameraConfig: (cameraUrl: string | null) =>
+    isStandaloneMode()
+      ? localSimulator.setCameraConfig(cameraUrl)
+      : jsonReq<PrinterStatus>('/api/camera/config', {
+          method: 'POST',
+          body: JSON.stringify({ cameraUrl }),
+        }),
+  webrtcOffer: (offerSdp: string, url?: string) =>
+    isStandaloneMode()
+      ? localSimulator.webrtcOffer()
+      : jsonReq<{ answerSdp: string; url: string }>('/api/camera/webrtc', {
+          method: 'POST',
+          body: JSON.stringify({ offerSdp, url }),
+        }),
 };
