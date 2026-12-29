@@ -1,4 +1,10 @@
-import type { DiscoveredPrinter, PrinterConnectionConfig, PrinterFile, PrinterStatus } from '../types/printer.ts';
+import type {
+  DiscoveredPrinter,
+  HostProbeReport,
+  PrinterConnectionConfig,
+  PrinterFile,
+  PrinterStatus,
+} from '../types/printer.ts';
 import { localSimulator } from './localSimulator.ts';
 
 export function isStandaloneMode(): boolean {
@@ -54,6 +60,13 @@ export const printerApi = {
       : jsonReq<{ printers: DiscoveredPrinter[] }>('/api/scan', {
           method: 'POST',
           body: JSON.stringify({ subnet }),
+        }),
+  probe: (host: string) =>
+    isStandaloneMode()
+      ? localSimulator.probe(host)
+      : jsonReq<HostProbeReport>('/api/probe', {
+          method: 'POST',
+          body: JSON.stringify({ host }),
         }),
   sendCommand: (command: string) =>
     isStandaloneMode()

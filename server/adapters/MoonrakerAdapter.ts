@@ -2,6 +2,8 @@ import WebSocket from 'ws';
 import type { PrinterAdapter } from './PrinterAdapter.ts';
 import type { ConsoleEntry, PrinterFile, PrinterStatus } from '../types.ts';
 
+import { formatNetworkError } from './CrealityBoxAdapter.ts';
+
 /**
  * Adapter for Klipper / Moonraker API servers (HTTP REST + WebSocket JSON-RPC 2.0 on port 7125).
  */
@@ -30,7 +32,7 @@ export class MoonrakerAdapter implements PrinterAdapter {
       cameraUrl: cameraUrl || `http://${host}/webcam/?action=stream`,
       state: 'DISCONNECTED',
       statusMessage: `Connecting to Moonraker ${host}:${port}...`,
-      model: 'Creality Sermoon M500 (Moonraker)',
+      model: 'Moonraker / Klipper Printer',
       firmware: 'Klipper / Moonraker',
       macAddress: 'Unknown',
       totalPrintHours: 0,
@@ -94,13 +96,23 @@ export class MoonrakerAdapter implements PrinterAdapter {
   }
 
   async connect(): Promise<void> {
-    const infoRes = await fetch(`${this.baseUrl()}/printer/info`, {
-      headers: this.headers(),
-      signal: AbortSignal.timeout(4000),
-    });
-    if (!infoRes.ok) throw new Error(`Moonraker HTTP ${infoRes.status}`);
-    const info = (await infoRes.json()) as { result?: { software_version?: string; state?: string } };
+    let infoRes: Response;
+    try {
+      infoRes = await fetch(`${this.baseUrl()}/printer/info`, {
+        headers: this.headers(),
+        signal: AbortSignal.timeout(4000),
+      });
+    } catch (err) {
+      throw formatNetworkError(err, `Moonraker (${this.host}:${this.port})`);
+    }
+    if (!infoRes.ok) throw new Error(`Moonraker HTTP ${infoRes.status} (${this.host}:${this.port})`);
+    const info = (await infoRes.json()) as {
+      result?: { software_version?: string; hostname?: string; state?: string };
+    };
     this.status.firmware = info.result?.software_version || 'Klipper';
+    this.status.model = info.result?.hostname
+      ? `${info.result.hostname} (Moonraker)`
+      : 'Moonraker / Klipper Printer';
 
     await new Promise<void>((resolve, reject) => {
       const ws = new WebSocket(`ws://${this.host}:${this.port}/websocket`, { handshakeTimeout: 4000 });

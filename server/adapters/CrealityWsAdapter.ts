@@ -1,24 +1,78 @@
+import http from 'node:http';
+import https from 'node:https';
 import WebSocket from 'ws';
 import type { PrinterAdapter } from './PrinterAdapter.ts';
 import type { ConsoleEntry, PrinterFile, PrinterStatus } from '../types.ts';
+import { formatNetworkError } from './CrealityBoxAdapter.ts';
+
+function fetchJsonLoose(
+  url: string,
+  timeoutMs = 2000,
+  insecureTls = false
+): Promise<Record<string, unknown> | null> {
+  return new Promise((resolve) => {
+    const isHttps = url.startsWith('https://');
+    const mod = isHttps ? https : http;
+    const req = mod.get(
+      url,
+      {
+        timeout: timeoutMs,
+        ...(isHttps && insecureTls ? { rejectUnauthorized: false } : {}),
+      },
+      (res) => {
+        if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
+          res.resume();
+          resolve(null);
+          return;
+        }
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () => {
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            resolve(parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null);
+          } catch {
+            resolve(null);
+          }
+        });
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(null);
+    });
+    req.on('error', () => resolve(null));
+  });
+}
 
 /**
  * Adapter for stock Creality OS firmware serving JSON WebSocket on port 9999
- * (and HTTP upload + MJPEG camera stream).
+ * (or wssPort advertised by /info), plus HTTP upload and MJPEG camera stream.
  */
 export class CrealityWsAdapter implements PrinterAdapter {
   readonly mode = 'creality_ws' as const;
   private host: string;
   private port: number;
+  private secure: boolean;
+  private wsPath: string;
   private ws: WebSocket | null = null;
   private consoleSeq = 1;
   private status: PrinterStatus;
   private onUpdate?: (status: PrinterStatus) => void;
   private lastHistory = 0;
 
-  constructor(host: string, port = 9999, cameraUrl?: string, onUpdate?: (status: PrinterStatus) => void) {
+  constructor(
+    host: string,
+    port = 9999,
+    cameraUrl?: string,
+    onUpdate?: (status: PrinterStatus) => void,
+    secure = false,
+    wsPath = ''
+  ) {
     this.host = host;
     this.port = port;
+    this.secure = secure;
+    this.wsPath = wsPath ? (wsPath.startsWith('/') ? wsPath : `/${wsPath}`) : '';
     this.onUpdate = onUpdate;
     this.status = {
       mode: 'creality_ws',
@@ -27,8 +81,8 @@ export class CrealityWsAdapter implements PrinterAdapter {
       port,
       cameraUrl: cameraUrl || `http://${host}:8080/?action=stream`,
       state: 'DISCONNECTED',
-      statusMessage: `Connecting to ws://${host}:${port}...`,
-      model: 'Creality Sermoon M500 (LAN WS)',
+      statusMessage: `Connecting to ${secure ? 'wss' : 'ws'}://${host}:${port}${this.wsPath}...`,
+      model: 'Creality OS Printer (LAN WS)',
       firmware: 'Creality OS',
       macAddress: 'Unknown',
       totalPrintHours: 0,
@@ -82,9 +136,27 @@ export class CrealityWsAdapter implements PrinterAdapter {
   }
 
   async connect(): Promise<void> {
+    // Best-effort /info fetch to identify real model, MAC, and firmware before/alongside WS
+    const infoUrl = this.secure ? `https://${this.host}/info` : `http://${this.host}/info`;
+    const info = await fetchJsonLoose(infoUrl, 1500, this.secure);
+    if (info) {
+      if (typeof info.model === 'string' && info.model.trim()) this.status.model = info.model.trim();
+      if (typeof info.mac === 'string' && info.mac.trim()) {
+        const hex = info.mac.replace(/[^0-9a-fA-F]/g, '').toUpperCase();
+        this.status.macAddress = hex.length === 12 ? hex.match(/.{2}/g)!.join(':') : info.mac.trim();
+      }
+      if (typeof info.version === 'string' && info.version.trim()) {
+        this.status.firmware = info.version.trim();
+      }
+    }
+
     await new Promise<void>((resolve, reject) => {
-      const url = `ws://${this.host}:${this.port}`;
-      const ws = new WebSocket(url, { handshakeTimeout: 4000 });
+      const scheme = this.secure ? 'wss' : 'ws';
+      const url = `${scheme}://${this.host}:${this.port}${this.wsPath}`;
+      const ws = new WebSocket(url, {
+        handshakeTimeout: 4000,
+        ...(this.secure ? { rejectUnauthorized: false } : {}),
+      });
       this.ws = ws;
 
       let settled = false;
@@ -92,7 +164,7 @@ export class CrealityWsAdapter implements PrinterAdapter {
         settled = true;
         this.status.connected = true;
         this.status.state = 'IDLE';
-        this.status.statusMessage = `Connected to Creality LAN ${this.host}:${this.port}`;
+        this.status.statusMessage = `Connected to Creality LAN ${this.host}:${this.port}${this.wsPath}`;
         this.log('info', `Connected to ${url}`);
         this.onUpdate?.(this.getStatus());
         resolve();
@@ -108,13 +180,14 @@ export class CrealityWsAdapter implements PrinterAdapter {
       });
 
       ws.on('error', (err) => {
+        const formatted = formatNetworkError(err, `Creality WS (${this.host}:${this.port})`);
         this.status.connected = false;
         this.status.state = 'ERROR';
-        this.status.statusMessage = `Creality WS error: ${err.message}`;
-        this.log('error', err.message);
+        this.status.statusMessage = formatted.message;
+        this.log('error', formatted.message);
         if (!settled) {
           settled = true;
-          reject(err);
+          reject(formatted);
         }
         this.onUpdate?.(this.getStatus());
       });
@@ -130,7 +203,17 @@ export class CrealityWsAdapter implements PrinterAdapter {
 
   private applyTelemetry(msg: Record<string, unknown>): void {
     const n = (k: string) => (typeof msg[k] === 'number' ? (msg[k] as number) : undefined);
-    const s = (k: string) => (typeof msg[k] === 'string' ? (msg[k] as string) : undefined);
+    const s = (k: string) => (typeof msg[k] === 'string' && (msg[k] as string).trim() ? (msg[k] as string).trim() : undefined);
+
+    if (s('model')) this.status.model = s('model')!;
+    else if (s('modelName')) this.status.model = s('modelName')!;
+    else if (s('hostname')) this.status.model = s('hostname')!;
+    if (s('modelVersion')) this.status.firmware = s('modelVersion')!;
+    if (s('mac')) {
+      const raw = s('mac')!;
+      const hex = raw.replace(/[^0-9a-fA-F]/g, '').toUpperCase();
+      this.status.macAddress = hex.length === 12 ? hex.match(/.{2}/g)!.join(':') : raw;
+    }
 
     if (n('nozzleTemp') !== undefined) this.status.temps.nozzle.current = Number(n('nozzleTemp')!.toFixed(1));
     if (n('targetNozzleTemp') !== undefined) this.status.temps.nozzle.target = n('targetNozzleTemp')!;

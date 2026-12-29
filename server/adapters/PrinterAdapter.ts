@@ -1,7 +1,7 @@
-import type { PrinterFile, PrinterStatus } from '../types.ts';
+import type { ConnectionMode, PrinterFile, PrinterStatus } from '../types.ts';
 
 export interface PrinterAdapter {
-  readonly mode: 'simulator' | 'creality_ws' | 'moonraker';
+  readonly mode: ConnectionMode;
   connect(): Promise<void>;
   disconnect(): Promise<void>;
   getStatus(): PrinterStatus;

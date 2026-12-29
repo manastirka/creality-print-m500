@@ -7,9 +7,10 @@ import multer from 'multer';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { PrinterAdapter } from './adapters/PrinterAdapter.ts';
 import { VirtualM500Adapter } from './adapters/VirtualM500Adapter.ts';
+import { CrealityBoxAdapter, formatNetworkError } from './adapters/CrealityBoxAdapter.ts';
 import { CrealityWsAdapter } from './adapters/CrealityWsAdapter.ts';
 import { MoonrakerAdapter } from './adapters/MoonrakerAdapter.ts';
-import { scanSubnet } from './scanner.ts';
+import { probeHost, scanSubnet } from './scanner.ts';
 import type { PrinterConnectionConfig, PrinterStatus } from './types.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -70,8 +71,23 @@ export function createPrinterServer(uploadsDir = defaultUploadsDir): CreatedServ
     await adapter.disconnect();
 
     let next: PrinterAdapter;
-    if (cfg.mode === 'creality_ws') {
-      next = new CrealityWsAdapter(cfg.host, cfg.port || 9999, cfg.cameraUrl, (st) => broadcast(st));
+    if (cfg.mode === 'creality_box') {
+      next = new CrealityBoxAdapter(
+        cfg.host,
+        cfg.port || 81,
+        cfg.cameraUrl,
+        (st) => broadcast(st),
+        cfg.ftpPort || 21
+      );
+    } else if (cfg.mode === 'creality_ws') {
+      next = new CrealityWsAdapter(
+        cfg.host,
+        cfg.port || 9999,
+        cfg.cameraUrl,
+        (st) => broadcast(st),
+        Boolean(cfg.secure),
+        cfg.wsPath || ''
+      );
     } else if (cfg.mode === 'moonraker') {
       next = new MoonrakerAdapter(cfg.host, cfg.port || 7125, cfg.apiKey, cfg.cameraUrl, (st) => broadcast(st));
     } else {
@@ -88,7 +104,16 @@ export function createPrinterServer(uploadsDir = defaultUploadsDir): CreatedServ
       const fallback = new VirtualM500Adapter(uploadsDir, (st) => broadcast(st));
       await fallback.connect();
       adapter = fallback;
-      throw err;
+      const unwrapped = formatNetworkError(err, 'Connection failed');
+      const msg = unwrapped.message.replace(/^Connection failed:\s*/, '');
+      const needsHint =
+        (cfg.mode === 'creality_ws' || cfg.mode === 'moonraker') &&
+        /ECONNREFUSED|fetch failed/i.test(msg);
+      throw new Error(
+        needsHint
+          ? `${msg}. Sermoon M500 uses Creality Legacy Box HTTP (port 81) + FTP (port 21), not WS:9999 or Moonraker:7125 — try "Auto-Detect IP" or "Sermoon / Creality Box (HTTP:81)".`
+          : msg
+      );
     }
   }));
 
@@ -102,6 +127,16 @@ export function createPrinterServer(uploadsDir = defaultUploadsDir): CreatedServ
     const { subnet } = req.body as { subnet?: string };
     const found = await scanSubnet(subnet);
     res.json({ printers: found });
+  }));
+
+  app.post('/api/probe', handle(async (req, res) => {
+    const { host, ports } = req.body as { host?: string; ports?: number[] };
+    const clean = typeof host === 'string' ? host.trim() : '';
+    if (!clean) {
+      throw new Error('Provide a non-empty printer IP or hostname.');
+    }
+    const report = await probeHost(clean, ports ? { ports } : undefined);
+    res.json(report);
   }));
 
   app.post('/api/command', handle(async (req, res) => {

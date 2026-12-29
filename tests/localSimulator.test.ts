@@ -54,13 +54,19 @@ describe('Offline BrowserVirtualM500 Simulator', () => {
     expect(afterDel.files.some((f) => f.name === 'offline_cube.gcode')).toBe(false);
   });
 
-  it('rejects direct LAN WebSocket / Moonraker sockets in offline single-file mode', async () => {
+  it('rejects direct LAN sockets and reports offline probe notice in single-file mode', async () => {
     sim = new BrowserVirtualM500();
+    await expect(sim.connect({ mode: 'creality_box', host: '192.168.1.50', port: 81 })).rejects.toThrow(
+      /local Node\.js backend/i
+    );
     await expect(sim.connect({ mode: 'creality_ws', host: '192.168.1.50', port: 9999 })).rejects.toThrow(
       /local Node\.js backend/i
     );
     await expect(sim.connect({ mode: 'moonraker', host: '192.168.1.50', port: 7125 })).rejects.toThrow(
       /local Node\.js backend/i
     );
+    const report = await sim.probe('192.168.1.50');
+    expect(report.recommended).toBeNull();
+    expect(report.diagnosis).toMatch(/local Node\.js backend/i);
   });
 });

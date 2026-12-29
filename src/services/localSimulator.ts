@@ -2,6 +2,7 @@ import type {
   BedMeshData,
   ConsoleEntry,
   DiscoveredPrinter,
+  HostProbeReport,
   PrinterConnectionConfig,
   PrinterFile,
   PrinterStatus,
@@ -437,8 +438,14 @@ export class BrowserVirtualM500 {
 
   async connect(cfg: PrinterConnectionConfig): Promise<PrinterStatus> {
     if (cfg.mode !== 'simulator') {
+      const modeLabel =
+        cfg.mode === 'creality_box'
+          ? 'Creality Legacy Box (HTTP:81)'
+          : cfg.mode === 'creality_ws'
+            ? 'Creality LAN WebSocket'
+            : 'Moonraker';
       throw new Error(
-        `Direct ${cfg.mode === 'creality_ws' ? 'Creality LAN WebSocket' : 'Moonraker'} connections require running the local Node.js backend (npm run dev). Offline single-file mode supports Virtual Sermoon M500 simulation.`
+        `Direct ${modeLabel} connections require running the local Node.js backend (npm run dev). Offline single-file mode supports Virtual Sermoon M500 simulation.`
       );
     }
     this.status.connected = true;
@@ -468,8 +475,22 @@ export class BrowserVirtualM500 {
           mode: 'simulator',
           label: 'Virtual Sermoon M500 (Offline Browser Sim)',
           latencyMs: 0,
+          verified: true,
         },
       ],
+    };
+  }
+
+  async probe(host: string): Promise<HostProbeReport> {
+    return {
+      host: host.trim(),
+      reachable: false,
+      recommended: null,
+      candidates: [],
+      openPorts: [],
+      closedPorts: [],
+      diagnosis:
+        'LAN host probing requires running the local Node.js backend (npm run dev). Offline single-file mode cannot access your local network.',
     };
   }
 

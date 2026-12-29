@@ -1,4 +1,4 @@
-export type ConnectionMode = 'simulator' | 'creality_ws' | 'moonraker';
+export type ConnectionMode = 'simulator' | 'creality_box' | 'creality_ws' | 'moonraker';
 
 export type PrinterState =
   | 'DISCONNECTED'
@@ -119,6 +119,31 @@ export interface DiscoveredPrinter {
   mode: ConnectionMode;
   label: string;
   latencyMs: number;
+  verified?: boolean;
+  model?: string;
+  mac?: string;
+  firmware?: string;
+  cameraUrl?: string;
+  secure?: boolean;
+  wsPath?: string;
+}
+
+export interface PortProbeResult {
+  port: number;
+  status: 'open' | 'refused' | 'timeout';
+  latencyMs: number | null;
+  service?: string;
+  detail?: string;
+}
+
+export interface HostProbeReport {
+  host: string;
+  reachable: boolean;
+  recommended: DiscoveredPrinter | null;
+  candidates: DiscoveredPrinter[];
+  openPorts: PortProbeResult[];
+  closedPorts: number[];
+  diagnosis: string;
 }
 
 export interface PrinterConnectionConfig {
@@ -127,4 +152,7 @@ export interface PrinterConnectionConfig {
   port: number;
   cameraUrl?: string;
   apiKey?: string;
+  secure?: boolean;
+  wsPath?: string;
+  ftpPort?: number;
 }
