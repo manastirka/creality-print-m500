@@ -33,6 +33,8 @@ import { PrepareStage } from './components/PrepareStage.tsx';
 import { PreviewStage } from './components/PreviewStage.tsx';
 import { DeviceStage } from './components/DeviceStage.tsx';
 import { SpecsModal } from './components/SpecsModal.tsx';
+import { ConnectionModal } from './components/ConnectionModal.tsx';
+import type { PrinterConnectionConfig } from './types/printer.ts';
 
 interface SceneModel {
   id: string;
@@ -84,6 +86,7 @@ export function App() {
   const [selectedId, setSelectedId] = useState<string | null>(() => null);
   const [showOverhangs, setShowOverhangs] = useState(false);
   const [showSpecs, setShowSpecs] = useState(false);
+  const [showConnModal, setShowConnModal] = useState(false);
 
   // Undo / Redo stacks for transforms (compact snapshots)
   const [undoStack, setUndoStack] = useState<Record<string, ModelTransform>[]>([]);
@@ -188,9 +191,7 @@ export function App() {
     notify(`Loaded sample: ${sample.name}`, 'success');
   }, [settings.filamentId, notify]);
 
-  const handleModelFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const importModelFile = useCallback(async (file: File) => {
     try {
       const loaded = await loadModelFile(file);
       const color = FILAMENT_PRESETS[settings.filamentId].colorHex;
@@ -213,12 +214,16 @@ export function App() {
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to load model', 'error');
     }
+  }, [settings.filamentId, notify]);
+
+  const handleModelFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await importModelFile(file);
     e.target.value = '';
   };
 
-  const handleGcodeFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const importGcodeFile = useCallback(async (file: File) => {
     try {
       const text = await file.text();
       const parsed = parseGcodeToSliceResult(text, file.name);
@@ -228,8 +233,26 @@ export function App() {
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to parse G-code', 'error');
     }
+  }, [notify]);
+
+  const handleGcodeFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await importGcodeFile(file);
     e.target.value = '';
   };
+
+  const handleDropFile = useCallback(
+    (file: File) => {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith('.gcode') || lower.endsWith('.gco')) {
+        void importGcodeFile(file);
+      } else {
+        void importModelFile(file);
+      }
+    },
+    [importGcodeFile, importModelFile]
+  );
 
   const handleTransformChange = useCallback((id: string, next: ModelTransform, recordHistory = false) => {
     setModels((prev) => {
@@ -563,6 +586,15 @@ export function App() {
     notify('Exported project JSON', 'success');
   }, [models, settings, notify]);
 
+  const handleConnectPrinter = useCallback(
+    async (cfg: PrinterConnectionConfig) => {
+      const next = await printerApi.connect(cfg);
+      setPrinterStatus(next);
+      notify(`Connected: ${next.model}`, 'success');
+    },
+    [notify, setPrinterStatus]
+  );
+
   const selectedModel = useMemo(
     () => models.find((m) => m.id === selectedId) ?? null,
     [models, selectedId]
@@ -590,6 +622,7 @@ export function App() {
           notify('Cleared build plate', 'info');
         }}
         onOpenSpecs={() => setShowSpecs(true)}
+        onOpenConnection={() => setShowConnModal(true)}
         onEstop={handleEstop}
       />
 
@@ -652,6 +685,7 @@ export function App() {
             onTransformChange={handleTransformChange}
             onLayFlatFace={handleLayFlatFace}
             onImport={() => modelFileRef.current?.click()}
+            onDropFile={handleDropFile}
             onMirror={handleMirror}
             onClone={() => selectedId && handleDuplicate(selectedId)}
             onBatchClone={handleBatchClone}
@@ -686,6 +720,16 @@ export function App() {
       )}
 
       {showSpecs && <SpecsModal onClose={() => setShowSpecs(false)} />}
+
+      {showConnModal && printerStatus && (
+        <ConnectionModal
+          currentMode={printerStatus.mode}
+          currentHost={printerStatus.host}
+          currentPort={printerStatus.port}
+          onClose={() => setShowConnModal(false)}
+          onConnect={handleConnectPrinter}
+        />
+      )}
 
       <div className="toast-container" aria-live="polite">
         {toasts.map((t) => (

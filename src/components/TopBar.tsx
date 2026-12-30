@@ -7,6 +7,7 @@ import {
   FileCode2,
   FolderOpen,
   OctagonX,
+  Plug,
   Save,
   Sliders,
   Trash2,
@@ -30,6 +31,7 @@ interface TopBarProps {
   onExportProject: () => void;
   onClearPlate: () => void;
   onOpenSpecs: () => void;
+  onOpenConnection: () => void;
   onEstop: () => void;
 }
 
@@ -45,6 +47,7 @@ export function TopBar({
   onExportProject,
   onClearPlate,
   onOpenSpecs,
+  onOpenConnection,
   onEstop,
 }: TopBarProps) {
   const [openMenu, setOpenMenu] = useState<'file' | 'cal' | null>(null);
@@ -68,6 +71,12 @@ export function TopBar({
       : printerStatus.state === 'HEATING' || printerStatus.state === 'LEVELING'
         ? 'live-dot warn'
         : 'live-dot';
+
+  const connLabel = !printerStatus
+    ? 'Connecting...'
+    : printerStatus.mode === 'simulator'
+      ? 'Virtual M500'
+      : printerStatus.host;
 
   return (
     <header className="topbar" id="app-topbar">
@@ -255,6 +264,16 @@ export function TopBar({
       </nav>
 
       <div className="topbar-right">
+        <button
+          id="topbar-conn-btn"
+          className="conn-pill"
+          onClick={onOpenConnection}
+          title={printerStatus?.statusMessage || 'Configure Sermoon M500 LAN Connection'}
+        >
+          <span className={dotClass} />
+          <Plug size={12} />
+          <span className="conn-pill-text">{connLabel}</span>
+        </button>
         {printerStatus && (
           <div className="temp-pills" aria-label="Live Sermoon M500 Temperatures">
             <span className="temp-pill-item" title="Nozzle Temperature">

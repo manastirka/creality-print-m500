@@ -318,8 +318,8 @@ export function DeviceStage({ status, onStatusUpdate, onNotify }: DeviceStagePro
             <TemperatureChart history={status.tempHistory} />
 
             <div className="temp-control-grid">
-              <div className="temp-card">
-                <div style={{ fontSize: 10.5, color: 'var(--thermal-nozzle)', fontWeight: 700 }}>NOZZLE</div>
+              <div className="temp-card temp-card-nozzle">
+                <div className="temp-card-label" style={{ color: 'var(--thermal-nozzle)' }}>NOZZLE</div>
                 <div className="temp-card-val">{status.temps.nozzle.current.toFixed(1)}°</div>
                 <div className="printer-card-meta">Target: {status.temps.nozzle.target}°C</div>
                 <div style={{ display: 'flex', gap: 3 }}>
@@ -327,8 +327,8 @@ export function DeviceStage({ status, onStatusUpdate, onNotify }: DeviceStagePro
                   <button className="chip-btn" onClick={() => run(() => printerApi.setTemperature('nozzle', Number(nozzleInput)))}>Set</button>
                 </div>
               </div>
-              <div className="temp-card">
-                <div style={{ fontSize: 10.5, color: 'var(--thermal-bed)', fontWeight: 700 }}>HOTBED</div>
+              <div className="temp-card temp-card-bed">
+                <div className="temp-card-label" style={{ color: 'var(--thermal-bed)' }}>HOTBED</div>
                 <div className="temp-card-val">{status.temps.bed.current.toFixed(1)}°</div>
                 <div className="printer-card-meta">Target: {status.temps.bed.target}°C</div>
                 <div style={{ display: 'flex', gap: 3 }}>
@@ -336,8 +336,8 @@ export function DeviceStage({ status, onStatusUpdate, onNotify }: DeviceStagePro
                   <button className="chip-btn" onClick={() => run(() => printerApi.setTemperature('bed', Number(bedInput)))}>Set</button>
                 </div>
               </div>
-              <div className="temp-card">
-                <div style={{ fontSize: 10.5, color: 'var(--thermal-chamber)', fontWeight: 700 }}>CHAMBER</div>
+              <div className="temp-card temp-card-chamber">
+                <div className="temp-card-label" style={{ color: 'var(--thermal-chamber)' }}>CHAMBER</div>
                 <div className="temp-card-val">{status.temps.chamber.current.toFixed(1)}°</div>
                 <div className="printer-card-meta">Target: {status.temps.chamber.target}°C</div>
                 <div style={{ display: 'flex', gap: 3 }}>

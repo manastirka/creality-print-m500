@@ -9,8 +9,11 @@ lerna-debug.log*
 
 node_modules
 dist
+dist-server
 dist-standalone
 dist-ssr
+release
+.cache-win
 server/uploads
 *.local
 

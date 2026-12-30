@@ -1,5 +1,6 @@
 import type {
   CameraProbeReport,
+  CameraStreamStatus,
   DiscoveredPrinter,
   HostProbeReport,
   PrinterConnectionConfig,
@@ -167,10 +168,16 @@ export const printerApi = {
     isStandaloneMode()
       ? localSimulator.setRunoutSim(runout)
       : jsonReq<PrinterStatus>('/api/simulator/runout', { method: 'POST', body: JSON.stringify({ runout }) }),
-  probeCamera: () =>
+  getCameraStatus: () =>
+    isStandaloneMode()
+      ? localSimulator.getCameraStatus()
+      : jsonReq<CameraStreamStatus>('/api/camera/status'),
+  probeCamera: (customUrl?: string) =>
     isStandaloneMode()
       ? localSimulator.probeCamera()
-      : jsonReq<CameraProbeReport>('/api/camera/probe'),
+      : jsonReq<CameraProbeReport>(
+          customUrl ? `/api/camera/probe?url=${encodeURIComponent(customUrl)}` : '/api/camera/probe'
+        ),
   setCameraConfig: (cameraUrl: string | null) =>
     isStandaloneMode()
       ? localSimulator.setCameraConfig(cameraUrl)

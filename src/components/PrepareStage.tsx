@@ -52,6 +52,7 @@ interface PrepareStageProps {
   onTransformChange: (id: string, next: ModelTransform, recordHistory?: boolean) => void;
   onLayFlatFace: (id: string, worldNormal: THREE.Vector3) => void;
   onImport: () => void;
+  onDropFile?: (file: File) => void;
   onMirror: (axis: 'x' | 'y' | 'z') => void;
   onClone: () => void;
   onBatchClone: (count: number) => void;
@@ -80,6 +81,7 @@ export function PrepareStage({
   onTransformChange,
   onLayFlatFace,
   onImport,
+  onDropFile,
   onMirror,
   onClone,
   onBatchClone,
@@ -102,6 +104,7 @@ export function PrepareStage({
   const [cutHeightMm, setCutHeightMm] = useState(20);
   const [batchCount, setBatchCount] = useState(4);
   const [showBatchPop, setShowBatchPop] = useState(false);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
 
   const callbacksRef = useRef({ onSelect, onTransformChange, onLayFlatFace });
   callbacksRef.current = { onSelect, onTransformChange, onLayFlatFace };
@@ -141,7 +144,7 @@ export function PrepareStage({
     if (selectedModel && tool === 'cut') {
       setCutHeightMm(Number((selectedModel.bounds.sizeZ * 0.5).toFixed(1)));
     }
-  }, [selectedId, tool]);
+  }, [selectedId, tool, selectedModel]);
 
   useEffect(() => {
     vpRef.current?.setDisplayMode(displayMode);
@@ -154,16 +157,34 @@ export function PrepareStage({
   // Keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLSelectElement ||
+        e.target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) onRedo();
+        else onUndo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        onRedo();
+        return;
+      }
       if (e.key === 'g' || e.key === 'G') setTool('translate');
       else if (e.key === 'r' || e.key === 'R') setTool('rotate');
       else if (e.key === 's' || e.key === 'S') setTool('scale');
+      else if (e.key === 'f' || e.key === 'F') vpRef.current?.setViewPreset('fit');
       else if (e.key === 'Escape') setTool('select');
       else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) onDelete();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selectedId, onDelete]);
+  }, [selectedId, onDelete, onUndo, onRedo]);
 
   const setView = (preset: ViewPreset) => vpRef.current?.setViewPreset(preset);
 
@@ -175,8 +196,33 @@ export function PrepareStage({
   };
 
   return (
-    <main className="viewport-wrap" id="prepare-viewport">
+    <main
+      className="viewport-wrap"
+      id="prepare-viewport"
+      onDragOver={(e) => {
+        e.preventDefault();
+        if (!isDraggingFile) setIsDraggingFile(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setIsDraggingFile(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDraggingFile(false);
+        const file = e.dataTransfer.files?.[0];
+        if (file && onDropFile) onDropFile(file);
+      }}
+    >
       <div className="viewport-canvas-host" ref={hostRef} />
+      {isDraggingFile && (
+        <div className="dropzone-overlay">
+          <div className="dropzone-card">
+            <Upload size={26} />
+            <strong>Drop 3D Model or G-code onto Sermoon M500 Plate</strong>
+            <span>Supports .STL, .OBJ, .3MF, and .GCODE files</span>
+          </div>
+        </div>
+      )}
 
       {/* Floating Manipulation Toolbar */}
       <div className="float-toolbar" role="toolbar" aria-label="Model Manipulation Tools">

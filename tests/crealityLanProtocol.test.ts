@@ -561,4 +561,75 @@ describe('Camera Probe, MJPEG Stream, RTSP (ch0_0), and WebRTC Signaling', () =>
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('extracts fragmented JPEG frames and serves /api/camera/status, /api/camera/snapshot, and snapshot-poll MJPEG', async () => {
+    const { extractJpegFrames } = await import('../server/utils/cameraStreamManager.ts');
+    const fakeJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]);
+    const partA = Buffer.concat([Buffer.from('noise'), fakeJpeg.subarray(0, 6)]);
+    const partB = Buffer.concat([fakeJpeg.subarray(6), fakeJpeg, Buffer.from([0xff])]);
+
+    const r1 = extractJpegFrames(partA);
+    expect(r1.frames.length).toBe(0);
+    const r2 = extractJpegFrames(Buffer.concat([r1.remainder, partB]));
+    expect(r2.frames.length).toBe(2);
+    expect(r2.frames[0].equals(fakeJpeg)).toBe(true);
+    expect(r2.frames[1].equals(fakeJpeg)).toBe(true);
+    expect(r2.remainder.length).toBe(1);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'm500-snap-api-'));
+    const srv: CreatedServer = createPrinterServer(tmpDir);
+    const apiPort = await srv.start(0);
+
+    const snapServer = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'image/jpeg' });
+      res.end(fakeJpeg);
+    });
+    await new Promise<void>((r) => snapServer.listen(0, '127.0.0.1', r));
+    const snapPort = (snapServer.address() as net.AddressInfo).port;
+
+    try {
+      const snapUrl = `http://127.0.0.1:${snapPort}/?action=snapshot`;
+
+      // Custom URL probe should detect snapshot endpoint
+      const probeRes = await fetch(
+        `http://127.0.0.1:${apiPort}/api/camera/probe?url=${encodeURIComponent(snapUrl)}`
+      );
+      expect(probeRes.ok).toBe(true);
+      const probeJson = (await probeRes.json()) as {
+        recommended: { transport: string; url: string } | null;
+      };
+      expect(probeJson.recommended?.transport).toBe('snapshot');
+      expect(probeJson.recommended?.url).toBe(snapUrl);
+
+      // Configure camera to snapshot URL
+      const cfgRes = await fetch(`http://127.0.0.1:${apiPort}/api/camera/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cameraUrl: snapUrl }),
+      });
+      expect(cfgRes.ok).toBe(true);
+
+      // /api/camera/snapshot returns raw JPEG bytes
+      const jpgRes = await fetch(`http://127.0.0.1:${apiPort}/api/camera/snapshot`);
+      expect(jpgRes.ok).toBe(true);
+      expect(jpgRes.headers.get('content-type')).toBe('image/jpeg');
+      const jpgBuf = Buffer.from(await jpgRes.arrayBuffer());
+      expect(jpgBuf.equals(fakeJpeg)).toBe(true);
+
+      // /api/camera/status returns structured stream metadata
+      const statusRes = await fetch(`http://127.0.0.1:${apiPort}/api/camera/status`);
+      expect(statusRes.ok).toBe(true);
+      const statusJson = (await statusRes.json()) as {
+        transport: string;
+        frameCount: number;
+        state: string;
+      };
+      expect(statusJson.transport).toBe('snapshot');
+      expect(statusJson.frameCount).toBeGreaterThanOrEqual(1);
+    } finally {
+      await srv.close();
+      await new Promise<void>((r) => snapServer.close(() => r()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

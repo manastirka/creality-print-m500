@@ -114,6 +114,7 @@ export class CrealityBoxAdapter implements PrinterAdapter {
   private fileDirs = new Map<string, string>();
   private disconnected = false;
   private customCameraUrl: boolean;
+  private consecutivePollFailures = 0;
 
   constructor(
     host: string,
@@ -201,7 +202,7 @@ export class CrealityBoxAdapter implements PrinterAdapter {
     try {
       res = await fetch(url, {
         headers: { Connection: 'close' },
-        signal: signal || AbortSignal.timeout(4000),
+        signal: signal || AbortSignal.timeout(5500),
       });
     } catch (err) {
       throw formatNetworkError(err, `Creality Box HTTP (${this.host}:${this.port})`);
@@ -238,7 +239,7 @@ export class CrealityBoxAdapter implements PrinterAdapter {
     try {
       res = await fetch(url, {
         headers: { Connection: 'close' },
-        signal: AbortSignal.timeout(4000),
+        signal: AbortSignal.timeout(5500),
       });
     } catch (err) {
       const wrapped = formatNetworkError(err, `Creality Box command failed (${this.host}:${this.port})`);
@@ -277,6 +278,7 @@ export class CrealityBoxAdapter implements PrinterAdapter {
 
   async connect(): Promise<void> {
     this.disconnected = false;
+    this.consecutivePollFailures = 0;
     const info = await this.fetchInfo();
     this.applyInfo(info);
 
@@ -306,7 +308,7 @@ export class CrealityBoxAdapter implements PrinterAdapter {
 
     this.pollTimer = setInterval(() => {
       void this.pollOnce();
-    }, 1500);
+    }, 1800);
   }
 
   setCameraUrl(url: string | null): void {
@@ -322,7 +324,7 @@ export class CrealityBoxAdapter implements PrinterAdapter {
     this.pollInFlight = true;
     const controller = new AbortController();
     this.pollAbort = controller;
-    const timer = setTimeout(() => controller.abort(), 3500);
+    const timer = setTimeout(() => controller.abort(), 5000);
     try {
       this.pollCount += 1;
       if (this.pollCount % 6 === 0) {
@@ -330,16 +332,25 @@ export class CrealityBoxAdapter implements PrinterAdapter {
       }
       const info = await this.fetchInfo(controller.signal);
       if (this.disconnected) return;
+      this.consecutivePollFailures = 0;
       this.status.connected = true;
+      this.status.statusMessage = `Connected to Creality Box ${this.host}:${this.port}`;
       this.applyInfo(info);
       this.onUpdate?.(this.getStatus());
     } catch (err) {
       if (this.disconnected) return;
+      this.consecutivePollFailures += 1;
       const msg = err instanceof Error ? err.message : 'Poll failed';
-      this.status.connected = false;
-      this.status.state = 'ERROR';
-      this.status.statusMessage = `Creality Box poll error: ${msg}`;
-      this.onUpdate?.(this.getStatus());
+      // Tolerate up to 2 transient WiFi drops before marking offline
+      if (this.consecutivePollFailures >= 3) {
+        this.status.connected = false;
+        this.status.state = 'ERROR';
+        this.status.statusMessage = `Creality Box poll error: ${msg}`;
+        this.onUpdate?.(this.getStatus());
+      } else {
+        this.status.statusMessage = `WiFi retry (${this.consecutivePollFailures}/3)...`;
+        this.onUpdate?.(this.getStatus());
+      }
     } finally {
       clearTimeout(timer);
       this.pollAbort = null;

@@ -1,9 +1,9 @@
 export type ConnectionMode = 'simulator' | 'creality_box' | 'creality_ws' | 'moonraker';
 
-export type CameraTransport = 'mjpeg' | 'rtsp' | 'webrtc' | 'none';
+export type CameraTransport = 'mjpeg' | 'rtsp' | 'webrtc' | 'snapshot' | 'none';
 
 export interface CameraSourceOption {
-  transport: 'mjpeg' | 'rtsp' | 'webrtc';
+  transport: 'mjpeg' | 'rtsp' | 'webrtc' | 'snapshot';
   url: string;
   label: string;
   available: boolean;
@@ -15,10 +15,28 @@ export interface CameraProbeReport {
   activeUrl: string | null;
   activeTransport: CameraTransport;
   ffmpegAvailable: boolean;
+  ffmpegPath?: string | null;
+  ffmpegBundled?: boolean;
   printerVideoFlag: number | null;
   sources: CameraSourceOption[];
   recommended: CameraSourceOption | null;
   diagnosis: string;
+}
+
+export interface CameraStreamStatus {
+  state: 'idle' | 'connecting' | 'live' | 'reconnecting' | 'error';
+  url: string | null;
+  transport: CameraTransport;
+  rtspProtocol: 'tcp' | 'udp' | null;
+  fps: number;
+  frameCount: number;
+  lastFrameAgeMs: number | null;
+  viewerCount: number;
+  ffmpegAvailable: boolean;
+  ffmpegPath: string | null;
+  ffmpegBundled: boolean;
+  errorCode: string | null;
+  errorMessage: string | null;
 }
 
 export type PrinterState =

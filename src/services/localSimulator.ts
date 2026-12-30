@@ -1,6 +1,7 @@
 import type {
   BedMeshData,
   CameraProbeReport,
+  CameraStreamStatus,
   ConsoleEntry,
   DiscoveredPrinter,
   HostProbeReport,
@@ -502,12 +503,32 @@ export class BrowserVirtualM500 {
     };
   }
 
+  async getCameraStatus(): Promise<CameraStreamStatus> {
+    return {
+      state: 'live',
+      url: null,
+      transport: 'none',
+      rtspProtocol: null,
+      fps: 0,
+      frameCount: 0,
+      lastFrameAgeMs: null,
+      viewerCount: 1,
+      ffmpegAvailable: false,
+      ffmpegPath: null,
+      ffmpegBundled: false,
+      errorCode: null,
+      errorMessage: null,
+    };
+  }
+
   async probeCamera(): Promise<CameraProbeReport> {
     return {
       host: 'offline',
       activeUrl: null,
       activeTransport: 'none',
       ffmpegAvailable: false,
+      ffmpegPath: null,
+      ffmpegBundled: false,
       printerVideoFlag: null,
       sources: [],
       recommended: null,

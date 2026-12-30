@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Radar, Search, X } from 'lucide-react';
 import type {
   ConnectionMode,
@@ -89,6 +89,14 @@ export function ConnectionModal({
   const [found, setFound] = useState<DiscoveredPrinter[]>([]);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   const selectMode = (nextMode: ConnectionMode) => {
     setMode(nextMode);
