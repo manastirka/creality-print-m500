@@ -71,6 +71,7 @@ describe('Built-in Sermoon M500 Slicing Engine & G-code Parser', () => {
     settings.bedTempFirstLayer = abs.bedTempFirstLayer;
     settings.chamberTemp = abs.chamberTemp;
     settings.enableAirPurifier = true;
+    settings.enableAutoLeveling = true;
     settings.adhesionType = 'brim';
     settings.brimWidth = 6;
     settings.infillSpeed = 190; // intentionally above 150 mm/s limit
@@ -251,5 +252,58 @@ describe('Built-in Sermoon M500 Slicing Engine & G-code Parser', () => {
       l.segments.some((b) => b.feature === 'outer_wall' && b.speeds.length > 0)
     );
     expect(upperWalls).toBe(true);
+  });
+});
+
+/** Executable commands (comments stripped) that run before the first layer. */
+function startCommands(gcode: string): string[] {
+  return gcode
+    .slice(0, gcode.indexOf(';LAYER:0'))
+    .split('\n')
+    .map((l) => l.split(';')[0].trim())
+    .filter(Boolean);
+}
+
+describe('Start sequence matches the Creality test files shipped with the Sermoon M500', () => {
+  it('heats once and skips the full-bed probe by default', () => {
+    const res = slicePlateSync([makeMeshInput('calibration_cube')], createDefaultSettings(), FILAMENT_PRESETS.PLA, 'Start.gcode');
+    // Order and values taken from CRtestcube_Sermoon M500_0.6_CR-PLA_1.75_1h55m.gcode
+    expect(startCommands(res.gcode)).toEqual([
+      'G90',
+      'G21',
+      'M107',
+      'M140 S50',
+      'M105',
+      'M190 S50',
+      'M104 S200',
+      'M82',
+      'M220 S100',
+      'M221 S100',
+      'G28',
+      'G92 E0',
+      'G1 Z2.0 F600',
+      'G1 X10.1 Y20 Z0.28 F5000',
+      'M109 S200',
+      'G1 X10.1 Y145 Z0.28 F1500 E15',
+      'G1 X10.4 Y145 Z0.28 F5000',
+      'G1 X10.4 Y20 Z0.28 F1500 E30',
+      'G92 E0',
+      'G1 E-1 F1800',
+      'G1 Z2.0 F600',
+      'G1 E0 F1800',
+      'G92 E0',
+    ]);
+    // The nozzle target never changes again until the final cooldown
+    const nozzleTargets = [...res.gcode.matchAll(/^M10[49] S(\d+)/gm)].map((m) => Number(m[1]));
+    expect(nozzleTargets).toEqual([200, 200, 0]);
+    expect(res.gcode).not.toMatch(/^(G29|M420)\b/m);
+    expect(res.stats.peakFlowMm3s).toBeLessThanOrEqual(10);
+  });
+
+  it('probes the bed exactly once, right after homing, when leveling is switched on', () => {
+    const s = { ...createDefaultSettings(), enableAutoLeveling: true };
+    const cmds = startCommands(slicePlateSync([makeMeshInput('calibration_cube')], s, FILAMENT_PRESETS.PLA, 'Lvl.gcode').gcode);
+    expect(cmds.filter((c) => c === 'G29')).toHaveLength(1);
+    expect(cmds.indexOf('G29')).toBe(cmds.indexOf('G28') + 1);
   });
 });

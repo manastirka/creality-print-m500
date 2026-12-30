@@ -294,21 +294,20 @@ export function slicePlateSync(
   const SAFE_Z_FEED_MM_MIN = 600;
 
   // --- Creality Sermoon M500 Start G-code ---
+  // Mirrors the test files Creality ships with the printer (Creality Print V4.3.6): bed first, then
+  // the nozzle straight to print temperature, home, two short purge lines. No full-bed probe there.
   gcodeLines.push('; --- Sermoon M500 Industrial Start Sequence ---');
   gcodeLines.push('G90 ; absolute positioning');
-  gcodeLines.push('M82 ; absolute extrusion');
   gcodeLines.push('G21 ; millimeters');
   gcodeLines.push('M107 ; ensure part cooling fan off for layer 1');
-  gcodeLines.push('M220 S100 ; reset speed override');
-  gcodeLines.push('M221 S100 ; reset flow override');
+  if (settings.enableAirPurifier) {
+    gcodeLines.push('M106 P3 S255 ; enable HEPA / activated carbon air purifier');
+  }
   if (chamberTemp > 0) {
     gcodeLines.push(`M141 S${chamberTemp} ; start active chamber heater`);
   }
   gcodeLines.push(`M140 S${bedTempFirst} ; start hotbed heating`);
-  gcodeLines.push(`M104 S${Math.min(160, nozzleTempFirst)} ; standby nozzle preheat`);
-  if (settings.enableAirPurifier) {
-    gcodeLines.push('M106 P3 S255 ; enable HEPA / activated carbon air purifier');
-  }
+  gcodeLines.push('M105');
   if (chamberTemp > 0) {
     gcodeLines.push(`M191 S${chamberTemp} ; wait for chamber target`);
     if (settings.heatSoakMinutes > 0) {
@@ -316,22 +315,27 @@ export function slicePlateSync(
     }
   }
   gcodeLines.push(`M190 S${bedTempFirst} ; wait for Carborundum glass bed`);
+  gcodeLines.push(`M104 S${nozzleTempFirst} ; heat nozzle to print temperature`);
+  gcodeLines.push('M82 ; absolute extrusion');
+  gcodeLines.push('M220 S100 ; reset speed override');
+  gcodeLines.push('M221 S100 ; reset flow override');
   gcodeLines.push('G28 ; home all axes');
   if (settings.enableAutoLeveling) {
     gcodeLines.push('G29 ; CR-Touch 5x5 auto bed mesh leveling');
-  } else {
-    gcodeLines.push('M420 S1 ; recall saved CR-Touch bed mesh');
   }
-  gcodeLines.push(`M109 S${nozzleTempFirst} ; wait for Sprite high-flow nozzle`);
   gcodeLines.push('G92 E0');
-  // Front-left purge line optimized for 510x510 bed
-  gcodeLines.push(`G0 Z2.0 F${SAFE_Z_FEED_MM_MIN}`);
-  gcodeLines.push('G0 X12 Y25 Z0.35 F6000');
-  gcodeLines.push('G1 X12 Y225 E18 F1800 ; primary purge line');
-  gcodeLines.push('G1 X13.4 Y225 F6000');
-  gcodeLines.push('G1 X13.4 Y25 E36 F1800 ; return purge line');
+  gcodeLines.push(`G1 Z2.0 F${SAFE_Z_FEED_MM_MIN}`);
+  gcodeLines.push('G1 X10.1 Y20 Z0.28 F5000 ; move to purge start');
+  gcodeLines.push(`M109 S${nozzleTempFirst} ; wait for nozzle`);
+  gcodeLines.push('G1 X10.1 Y145 Z0.28 F1500 E15 ; first purge line');
+  gcodeLines.push('G1 X10.4 Y145 Z0.28 F5000');
+  gcodeLines.push('G1 X10.4 Y20 Z0.28 F1500 E30 ; second purge line');
   gcodeLines.push('G92 E0');
-  curX = 13.4; curY = 25; curZ = 0.35; curE = 0; lastFeed = 1800;
+  gcodeLines.push('G1 E-1 F1800 ; retract a bit');
+  gcodeLines.push(`G1 Z2.0 F${SAFE_Z_FEED_MM_MIN}`);
+  gcodeLines.push('G1 E0 F1800');
+  gcodeLines.push('G92 E0');
+  curX = 10.4; curY = 20; curZ = 2; curE = 0; lastFeed = 1800;
 
   let emptyUpperLayers = 0;
 
@@ -347,7 +351,10 @@ export function slicePlateSync(
       gcodeLines.push('G92 E0 ; reset extruder axis per layer');
       curE = 0;
     }
-    if (L === 1) {
+    if (L === 0) {
+      gcodeLines.push('M204 S500 ; first layer acceleration');
+    } else if (L === 1) {
+      gcodeLines.push('M204 S1000 ; print acceleration');
       if (nozzleTemp !== nozzleTempFirst) gcodeLines.push(`M104 S${nozzleTemp} ; layer 2 nozzle temp`);
       if (bedTemp !== bedTempFirst) gcodeLines.push(`M140 S${bedTemp} ; layer 2 bed temp`);
       const pct = layerCount <= 2 ? 1.0 : 0.35;
@@ -588,7 +595,7 @@ export function slicePlateSync(
   gcodeLines.push(`G1 E-${f(settings.retractLength + 1.5, 2)} F2400 ; final retract`);
   gcodeLines.push(`G0 Z5 F${SAFE_Z_FEED_MM_MIN} ; clear model`);
   gcodeLines.push('G90 ; absolute positioning');
-  gcodeLines.push('G0 X0 Y500 F6000 ; present build plate at front');
+  gcodeLines.push('G0 X0 Y0 F3000 ; park clear of the print');
   gcodeLines.push('M104 S0 ; turn off hotend');
   gcodeLines.push('M140 S0 ; turn off hotbed');
   if (chamberTemp > 0) {
@@ -599,7 +606,7 @@ export function slicePlateSync(
   if (settings.enableAirPurifier) {
     gcodeLines.push('M106 P3 S0 ; turn off HEPA air purifier');
   }
-  gcodeLines.push('M84 ; disable closed-loop steppers');
+  gcodeLines.push('M84 X Y E ; release steppers but keep Z holding');
   if (settings.printAndTurnOff) {
     gcodeLines.push(';PRINT_AND_TURN_OFF:1');
     gcodeLines.push('M81 ; automatic power-off after cooldown');

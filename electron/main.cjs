@@ -6,7 +6,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, Menu, shell, dialog } = require('electron');
 
-const PREFERRED_PORT = 34500;
+const PREFERRED_PORT = 3917;
 let mainWindow = null;
 let printerServer = null;
 
@@ -123,19 +123,30 @@ async function createWindow(port) {
     mainWindow?.show();
   });
 
+  const origin = `http://127.0.0.1:${port}`;
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url) && !url.startsWith(`http://127.0.0.1:${port}`)) {
+    if (/^https?:\/\//i.test(url) && !url.startsWith(origin)) {
       void shell.openExternal(url);
       return { action: 'deny' };
     }
     return { action: 'allow' };
+  });
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    try {
+      if (new URL(url).origin !== origin) {
+        event.preventDefault();
+        if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+      }
+    } catch {
+      // ignore malformed URL
+    }
   });
 
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
 
-  await mainWindow.loadURL(`http://127.0.0.1:${port}/`);
+  await mainWindow.loadURL(`${origin}/`);
 }
 
 // Single-instance lock so double-clicking the app focuses the existing window

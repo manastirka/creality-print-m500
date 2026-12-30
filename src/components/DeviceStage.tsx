@@ -45,8 +45,8 @@ export function DeviceStage({ status, onStatusUpdate, onNotify }: DeviceStagePro
   const [consoleCmd, setConsoleCmd] = useState('');
   const [showConnModal, setShowConnModal] = useState(false);
 
-  const [nozzleInput, setNozzleInput] = useState('215');
-  const [bedInput, setBedInput] = useState('60');
+  const [nozzleInput, setNozzleInput] = useState('200');
+  const [bedInput, setBedInput] = useState('50');
   const [chamberInput, setChamberInput] = useState('55');
 
   const loadFiles = async () => {
@@ -350,7 +350,7 @@ export function DeviceStage({ status, onStatusUpdate, onNotify }: DeviceStagePro
             <div className="chip-row">
               {(
                 [
-                  ['PLA', 215, 60, 0],
+                  ['PLA', 200, 50, 0],
                   ['PETG', 245, 80, 35],
                   ['ABS', 260, 105, 55],
                   ['PA-CF', 285, 100, 60],
