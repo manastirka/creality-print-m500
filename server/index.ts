@@ -26,7 +26,8 @@ export interface CreatedServer {
   close(): Promise<void>;
 }
 
-export function createPrinterServer(uploadsDir = defaultUploadsDir): CreatedServer {
+/** Pass `clientDir` to also serve the built web client, as the desktop app does. */
+export function createPrinterServer(uploadsDir = defaultUploadsDir, clientDir?: string): CreatedServer {
   const app = express();
   app.use(cors());
   app.use(express.json({ limit: '25mb' }));
@@ -523,13 +524,17 @@ export function createPrinterServer(uploadsDir = defaultUploadsDir): CreatedServ
     if (!res.writableEnded) res.end();
   }));
 
+  if (clientDir) app.use(express.static(clientDir));
+
   return {
     app,
     server,
     wss,
     start(port: number) {
-      return new Promise<number>((resolve) => {
+      return new Promise<number>((resolve, reject) => {
+        server.once('error', reject);
         server.listen(port, '127.0.0.1', () => {
+          server.off('error', reject);
           const addr = server.address();
           const actualPort = typeof addr === 'object' && addr ? addr.port : port;
           console.log(`[M500 Server] Listening on http://127.0.0.1:${actualPort} (WS /ws)`);

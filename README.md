@@ -37,6 +37,17 @@ npm run build:standalone
 # Output: dist-standalone/creality-print-m500.html
 ```
 
+## macOS App
+
+Build a self-contained app (Apple Silicon) with the local server included, so no terminal is needed to use it:
+
+```bash
+npm run dist:mac
+# Output: release/mac-arm64/Creality Print M500.app and a .dmg
+```
+
+The app is signed ad hoc, not notarized: build it on the Mac that will run it. On first use macOS asks for local network access, which printer control needs.
+
 ## Tests & Build
 
 ```bash

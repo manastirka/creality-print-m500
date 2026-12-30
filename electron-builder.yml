@@ -1,0 +1,22 @@
+appId: com.manastirka.crealityprintm500
+productName: Creality Print M500
+directories:
+  output: release
+  buildResources: build
+# The server is bundled into dist-electron, so no node_modules are shipped.
+files:
+  - dist/**
+  - dist-electron/**
+  - package.json
+  - "!node_modules/**/*"
+mac:
+  category: public.app-category.graphics-design
+  icon: build/icon.png
+  target:
+    - target: dmg
+      arch: arm64
+  # Ad-hoc signature: runs locally, not notarized for distribution.
+  identity: "-"
+  hardenedRuntime: false
+  extendInfo:
+    NSLocalNetworkUsageDescription: Creality Print M500 finds and controls the 3D printer on your local network.
