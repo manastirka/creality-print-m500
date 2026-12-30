@@ -559,7 +559,7 @@ export function LeftSidebar({
                       value={settings.nozzleTemp}
                       onChange={(e) => {
                         const v = Math.min(300, num(e.target.value, 215));
-                        onUpdateSettings({ nozzleTemp: v, nozzleTempFirstLayer: Math.min(300, v + 5) });
+                        onUpdateSettings({ nozzleTemp: v, nozzleTempFirstLayer: v });
                       }}
                     />
                     <span className="input-suffix">°C</span>
